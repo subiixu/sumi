@@ -135,6 +135,13 @@ body[data-layout="sheet"] .sw { width: 13px; height: 13px; }
   padding: 4px 10px; border-radius: 8px; background: var(--sc-raised); box-shadow: 0 0 0 1px var(--sc-ring);
   font-size: 12px; color: var(--sc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
 }
+/* "Cleared. Undo" in the same place, for 4 s; Undo is a plain link. */
+.cleared { pointer-events: auto; }
+.cleared .link {
+  padding: 0; border: 0; background: none; font: inherit; color: var(--sc-text); text-decoration: underline;
+  text-underline-offset: 2px; cursor: pointer;
+}
+.cleared .link:hover { color: var(--sc-text); text-decoration-thickness: 2px; }
 
 /* Zoom pill: the only thing floating on the canvas, bottom-left. */
 .zoom {

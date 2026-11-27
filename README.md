@@ -4,9 +4,9 @@
 
 **Draw what you mean.**
 
-Sumi is a visual drawing board inside Araniko for builders who think faster with a pen than with words. Sketch an idea, mark up a screenshot, and send it directly to your project's Nayo. Named after the Japanese word for ink (墨), Sumi turns visual thinking into actionable work.
+Sumi is a canvas inside Araniko for builders who think faster with a pen than with words. Sketch an idea, paste several screenshots and mark them up, zoom and pan around, and send it directly to your project's Nayo. Named after the Japanese word for ink (墨), Sumi turns visual thinking into actionable work.
 
-Nayo gets the sketch as one picture with your note, like any other brief. Pictures you send are saved in the project's `.araniko/attachments/`.
+Nayo gets a picture of the whole canvas with your note, like any other brief, plus up to 3 of your screenshots at full size (the ones you marked up most) so small text stays readable. Pictures you send are saved in the project's `.araniko/attachments/`.
 
 Sumi opens as a page in the sidebar and as a side sheet from the project's top bar. Each project keeps its own unsent sketch, so you can switch projects without losing anything.
 

@@ -13,6 +13,7 @@
   var PAD = 24;
   var MAX_SIDE = 2400;
   var MAX_PNG = 5 * 1024 * 1024;
+  var CLEARED_FOR = 4000;
   var COLOURS = ["green", "blue", "orange", "red"];
   var MARKS = ["pen", "arrow", "line", "box", "circle", "text"];
   var Z_MIN = 0.1, Z_MAX = 4;
@@ -54,7 +55,7 @@
   var redoStack = [];
   var listeners = [];
   var viewListeners = [];
-  var tool = "pen";
+  var tool = "select";
   var colour = "green";
   var live = null; // the mark being drawn
   var locked = false;
@@ -99,12 +100,28 @@
     items = redoStack.pop();
     changed();
   }
+  // One step, no confirm; "Cleared. Undo" shows for 4 s and goes on the next change.
   function clearAll() {
     if (locked || !items.length) return;
     commitItems([]);
+    showCleared(true);
   }
+  var clearedEl = $("#cleared"), clearedTimer = 0;
+  function showCleared(on) {
+    clearTimeout(clearedTimer); clearedTimer = 0;
+    if (!clearedEl) return;
+    clearedEl.hidden = !on;
+    if (on && $("#restored")) $("#restored").hidden = true; // same spot
+    if (on) clearedTimer = setTimeout(function () { clearedEl.hidden = true; }, CLEARED_FOR);
+  }
+  if (clearedEl) clearedEl.addEventListener("click", function (e) {
+    if (!e.target.closest("[data-act=undo-clear]")) return;
+    e.preventDefault();
+    undo();
+  });
   function isEmpty() { return !items.length; }
   function changed() {
+    showCleared(false);
     pruneSelection();
     blocked = false;
     refreshUi();
@@ -1058,11 +1075,7 @@
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
   }
-  // The 0.2 page still has a "white" swatch: it means green now.
-  function swatchColour(b) {
-    var c = b.getAttribute("data-colour");
-    return c === "white" ? "green" : c;
-  }
+  function swatchColour(b) { return b.getAttribute("data-colour"); }
   function setColour(c) {
     if (c === "white") c = "green";
     if (COLOURS.indexOf(c) < 0) return;
@@ -1089,7 +1102,9 @@
   function refreshZoomUi() {
     document.querySelectorAll('[data-act="zoom-in"]').forEach(function (b) { b.disabled = !canZoomIn(); });
     document.querySelectorAll('[data-act="zoom-out"]').forEach(function (b) { b.disabled = !canZoomOut(); });
-    document.querySelectorAll("[data-zoom]").forEach(function (el) { el.textContent = Math.round(view.z * 100) + "%"; });
+    var pct = Math.round(view.z * 100) + "%";
+    document.querySelectorAll("[data-zoom]").forEach(function (el) { el.textContent = pct; });
+    document.querySelectorAll('[data-act="fit"]').forEach(function (b) { b.title = "Fit everything (" + pct + ")"; });
   }
   function setStatus(text) { statusEl.textContent = text || ""; }
   function setLocked(v) {
@@ -1120,6 +1135,7 @@
     else exportImage().then(function (out) { console.log("[Sumi] Send is wired in phase 2", out && out.name); });
   });
   note.addEventListener("input", function () {
+    showCleared(false);
     if (blocked) { blocked = false; refreshUi(); }
     emitChange();
   });
@@ -1186,8 +1202,7 @@
     context = c || {};
     var sheet = context.place === "project-topbar-button";
     body.setAttribute("data-layout", sheet ? "sheet" : "sidebar");
-    note.rows = sheet ? 2 : 1;
-    note.placeholder = sheet ? "" : "What should Nayo do?";
+    note.placeholder = "What should Nayo do?";
     var name = context.project && context.project.name;
     $("#for").textContent = name ? "for " + name : "";
     if (!locked) setIdleLabel(); // not while "Sending…" shows
@@ -1205,7 +1220,7 @@
   }
   function boot() {
     readCss();
-    setTool("pen");
+    setTool(tool);
     setColour("green");
     paintDots();
     refreshUi();

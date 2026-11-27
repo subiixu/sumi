@@ -55,6 +55,111 @@
     return first ? first.slice(0, TITLE_MAX).trim() : "Sketch";
   }
 
+  // ---------- What goes with a send ----------
+  // Picture 1 is the whole canvas (S.exportImage). Then up to 3 screenshots at full size: the
+  // ones with the most marks over them, then the newest. They're attached in canvas order and
+  // numbered as on the canvas (1 = first added), so the text and the pictures line up.
+  var FULL_SHOTS = 3; // the app takes 4 pictures at most
+  var PICTURE_MAX = 5 * 1024 * 1024; // decoded bytes per picture (the app's limit)
+  var IMAGE_URL = /^data:image\/(png|jpeg);base64,/i;
+
+  function meets(a, b) {
+    return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
+  }
+  function pickShots(items) {
+    var shots = [], marks = [];
+    items.forEach(function (it, i) {
+      if (it.t === "shot") shots.push({ id: it.id, i: i, n: shots.length + 1, rect: { x: it.x, y: it.y, w: it.w, h: it.h } });
+      else marks.push(S.boundsOf(it));
+    });
+    shots.forEach(function (sh) {
+      sh.hits = marks.filter(function (b) { return b && meets(b, sh.rect); }).length;
+    });
+    var ranked = shots.slice().sort(function (a, b) { return b.hits - a.hits || b.i - a.i; });
+    return { count: shots.length, ranked: ranked };
+  }
+  function decoded(data) {
+    return (data.length * 3) / 4 - (/==$/.test(data) ? 2 : /=$/.test(data) ? 1 : 0);
+  }
+  function loadImage(src) {
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { resolve(null); };
+      img.src = src;
+    });
+  }
+  // The screenshot as {name, data}, at most 5 MB decoded: as it is when it's a PNG or JPEG that
+  // fits, otherwise JPEG 0.9 on the board colour, smaller each time until it fits. null: no image.
+  function fullPicture(src, n) {
+    var m = IMAGE_URL.exec(src || "");
+    if (m) {
+      var data = src.slice(m[0].length);
+      if (decoded(data) <= PICTURE_MAX) return Promise.resolve({ name: "screenshot-" + n + (m[1].toLowerCase() === "png" ? ".png" : ".jpg"), data: data });
+    }
+    if (!src) return Promise.resolve(null);
+    return loadImage(src).then(function (img) {
+      if (!img || !img.naturalWidth) return null;
+      var k = 1;
+      for (var tries = 0; tries < 8; tries++) {
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * k));
+        c.height = Math.max(1, Math.round(img.naturalHeight * k));
+        var g = c.getContext("2d");
+        g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--sc-board").trim() || "#121417";
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height);
+        var out = c.toDataURL("image/jpeg", 0.9).split(",")[1] || "";
+        var size = decoded(out);
+        if (out && size <= PICTURE_MAX) return { name: "screenshot-" + n + ".jpg", data: out };
+        k *= Math.min(0.9, Math.sqrt(PICTURE_MAX / size) * 0.95);
+      }
+      return null;
+    });
+  }
+  // The original when it's in memory, otherwise the saved copy.
+  function shotSource(id) {
+    var src = S.getShot(id) || written.get(id) || prepared.get(id);
+    if (src) return Promise.resolve(src);
+    if (!store) return Promise.resolve(null);
+    return store.get(PIC + id).then(function (r) {
+      var v = r && typeof r === "object" ? r.value : r;
+      return typeof v === "string" ? v : null;
+    }, function () { return null; });
+  }
+  function fullShots(picked) {
+    var out = [], i = 0;
+    function next() {
+      if (out.length >= FULL_SHOTS || i >= picked.length) return Promise.resolve(out);
+      var sh = picked[i++];
+      return shotSource(sh.id).then(function (src) { return fullPicture(src, sh.n); }).then(function (p) {
+        if (p) out.push({ n: sh.n, pic: p });
+        return next();
+      }, next);
+    }
+    return next().then(function () {
+      return out.sort(function (a, b) { return a.n - b.n; });
+    });
+  }
+  function listOf(ns) {
+    if (ns.length < 2) return String(ns[0]);
+    return ns.slice(0, -1).join(", ") + " and " + ns[ns.length - 1];
+  }
+  function sketchLine(count, ns) {
+    var t = "The sketch is attached as a picture (the whole canvas).";
+    if (count) {
+      t += " It has " + count + (count === 1 ? " screenshot" : " screenshots");
+      if (!ns.length) t += ".";
+      else {
+        var which = ns.length === count
+          ? (count === 1 ? "it's" : count === 2 ? "both are" : "all " + count + " are")
+          : (ns.length === 1 ? "screenshot " + ns[0] + " is" : "screenshots " + listOf(ns) + " are");
+        t += "; " + which + " also attached at full size, so small text can be read.";
+      }
+    }
+    return t + " It was drawn in Sumi.";
+  }
+
   var sending = false;
   S.onSend = function (o) {
     if (sending) return;
@@ -67,13 +172,15 @@
     S.setLocked(true);
     S.setSendLabel("Sending…");
     var text = (o.note || "").trim();
-    S.exportImage().then(function (pic) {
+    var pick = pickShots(S.getState().items);
+    Promise.all([S.exportImage(), fullShots(pick.ranked)]).then(function (r) {
+      var pic = r[0], shots = r[1];
       if (!pic) throw new Error("Draw something first.");
-      var line = "The sketch is attached as a picture. It was drawn in Sumi.";
+      var line = sketchLine(pick.count, shots.map(function (s) { return s.n; }));
       return A.sendBrief({
         title: titleFrom(text),
         brief: text ? text + "\n\n" + line : line,
-        pictures: [pic],
+        pictures: [pic].concat(shots.map(function (s) { return s.pic; })),
       });
     }).then(function (r) {
       done();
@@ -246,7 +353,9 @@
     lastNote = text;
 
     if (!state.items.length && !text.trim()) {
+      // Nothing left (New sketch, or Clear with no note): the saved sketch goes, views included.
       show(keepEl, false);
+      otherViews = {};
       stored.forEach(deletePic);
       if (lastDraft !== "") {
         lastDraft = "";

@@ -48,6 +48,7 @@
       <input type="text" class="text-edit" id="textEdit" aria-label="Text on the sketch" hidden spellcheck="false" autocomplete="off">
       <div class="sel-label" id="selLabel" aria-hidden="true" hidden></div>
       <div class="restored" id="restored" role="status" hidden>Your sketch from earlier is back.</div>
+      <div class="restored cleared" id="cleared" role="status" hidden>Cleared. <button type="button" class="link" data-act="undo-clear">Undo</button></div>
       <div class="zoom" role="group" aria-label="Zoom">
         <button type="button" class="zb" data-act="zoom-out" data-icon="minus" aria-label="Zoom out" title="Zoom out (⌘−)"></button>
         <button type="button" class="zt" data-act="fit" title="Fit everything">Fit<span class="sr" data-zoom>100%</span></button>
@@ -66,7 +67,7 @@
         <button type="button" class="ghost" id="newSketch" hidden>New sketch</button>
         <button type="button" class="send" id="send" disabled><span data-icon="send" aria-hidden="true"></span><span class="send-label">Send to Nayo</span></button>
       </div>
-      <div class="keep" id="keep" hidden>The picture isn't kept if you leave this page.</div>
+      <div class="keep" id="keep" hidden></div>
     </div>
   </div>
   <input type="file" id="file" accept="image/png,image/jpeg" hidden>
