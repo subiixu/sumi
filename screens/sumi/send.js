@@ -290,15 +290,24 @@
       var img = new Image();
       img.onload = function () {
         try {
-          var k = Math.min(1, DRAFT_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-          var c = document.createElement("canvas");
-          c.width = Math.max(1, Math.round(img.naturalWidth * k));
-          c.height = Math.max(1, Math.round(img.naturalHeight * k));
-          var g = c.getContext("2d");
-          g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--sc-board").trim() || "#121417";
-          g.fillRect(0, 0, c.width, c.height);
-          g.drawImage(img, 0, 0, c.width, c.height);
-          resolve(c.toDataURL("image/jpeg", 0.85));
+          // 1600px at 0.85 first; a busy screenshot that's still over the 1 MB value limit
+          // steps down in quality, then in size, so it's still kept.
+          var bg = getComputedStyle(document.documentElement).getPropertyValue("--sc-board").trim() || "#121417";
+          var side = DRAFT_SIDE, q = 0.85, out = null;
+          for (var i = 0; i < 6; i++) {
+            var k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+            var c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(img.naturalWidth * k));
+            c.height = Math.max(1, Math.round(img.naturalHeight * k));
+            var g = c.getContext("2d");
+            g.fillStyle = bg;
+            g.fillRect(0, 0, c.width, c.height);
+            g.drawImage(img, 0, 0, c.width, c.height);
+            out = c.toDataURL("image/jpeg", q);
+            if (out.length + 2 <= VALUE_MAX) break;
+            if (q > 0.65) q = 0.65; else side = Math.round(side * 0.75);
+          }
+          resolve(out);
         } catch (e) { resolve(null); }
       };
       img.onerror = function () { resolve(null); };
