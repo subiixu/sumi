@@ -34,6 +34,7 @@
   var sendBtn = $("#send");
   var statusEl = $("#status");
   var fileInput = $("#file");
+  var selLabel = $("#selLabel");
 
   // ---------- Icons ----------
   document.querySelectorAll("[data-icon]").forEach(function (el) {
@@ -60,6 +61,9 @@
   var W = 0, H = 0, dpr = 1;
   var blocked = false; // Send off until the next change (after the hourly limit)
   var erased = null; // ids the eraser has touched during a drag
+  var selected = new Set(); // ids picked with the Select tool (not part of undo or the state)
+  var selListeners = [];
+  var drag = null; // Select tool gesture: {kind: "move" | "box" | "resize", …}
 
   function newId() {
     var id;
@@ -101,6 +105,7 @@
   }
   function isEmpty() { return !items.length; }
   function changed() {
+    pruneSelection();
     blocked = false;
     refreshUi();
     render();
@@ -266,6 +271,8 @@
     css.board = cs.getPropertyValue("--sc-board").trim() || "#121417";
     css.dot = cs.getPropertyValue("--sc-dot").trim() || "#23272d";
     css.mono = cs.getPropertyValue("--sc-mono").trim() || "ui-monospace, Menlo, monospace";
+    css.select = cs.getPropertyValue("--sc-select").trim() || "#6ea8fe";
+    css.handle = cs.getPropertyValue("--sc-text").trim() || "#ecedef";
     bounds = new WeakMap();
   }
   function font() { return TEXT_SIZE + "px " + css.mono; }
@@ -340,8 +347,9 @@
   function paint(c, o) {
     c.imageSmoothingQuality = "high";
     var slack = STROKE + 4 / o.px;
-    for (var i = 0; i < items.length; i++) {
-      var it = items[i];
+    var list = (!o.full && drag && drag.preview) || items;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
       if (erased && erased.has(it.id)) continue; // already gone from view while erasing
       if (o.rect) {
         var b = cachedBounds(it);
@@ -370,6 +378,7 @@
         glow: 2 * dpr * Math.min(1, view.z),
         full: false,
       });
+      paintSelection();
     });
   }
   function resize() {
@@ -549,7 +558,7 @@
   var pan = null; // {cx, cy, vx, vy} while Space- or middle-dragging
   var spaceDown = false;
   function setPanCursor() {
-    canvas.style.cursor = pan ? "grabbing" : spaceDown ? "grab" : "";
+    canvas.style.cursor = pan ? "grabbing" : spaceDown ? "grab" : selectCursor;
   }
 
   canvas.addEventListener("pointerdown", function (e) {
@@ -569,6 +578,7 @@
       return;
     }
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    if (tool === "select") { selectDown(e, p); return; }
     start = p;
     if (tool === "pen") live = { id: newId(), t: "pen", c: colour, pts: [p] };
     else if (tool === "line" || tool === "arrow") live = { id: newId(), t: tool, c: colour, a: p, b: p };
@@ -583,6 +593,7 @@
       setViewRaw(pan.vx - (e.clientX - pan.cx) / view.z, pan.vy - (e.clientY - pan.cy) / view.z, view.z);
       return;
     }
+    if (tool === "select") { selectMove(e); return; }
     if (!live) return;
     var p = canvasPoint(e);
     if (live.t === "pen") {
@@ -595,6 +606,7 @@
   });
   function endPointer() {
     if (pan) { pan = null; setPanCursor(); return; }
+    if (drag) { selectUp(); return; }
     if (!live) return;
     var m = live;
     live = null;
@@ -622,6 +634,232 @@
       var it = items[i];
       if (it.t !== "shot" && !erased.has(it.id) && hits(it, p, r)) erased.add(it.id);
     }
+  }
+
+  // ---------- Select and move ----------
+  // Click picks the top item, Shift-click toggles it, a drag on empty space
+  // draws a selection box (pan is Space + drag, middle drag or two-finger
+  // scroll). Dragging a selected item moves the selection (one commit on
+  // release); a single selected screenshot has corner handles that resize it
+  // around the opposite corner, keeping its shape.
+  var MIN_SIDE = 24; // canvas units
+  var HANDLE = 8; // screen px
+  var selectCursor = "";
+  function byId(list) {
+    var m = new Map();
+    list.forEach(function (it) { m.set(it.id, it); });
+    return m;
+  }
+  function selectedIds() {
+    return items.filter(function (it) { return selected.has(it.id); }).map(function (it) { return it.id; });
+  }
+  function emitSelect() {
+    var ids = selectedIds();
+    for (var i = 0; i < selListeners.length; i++) {
+      try { selListeners[i](ids.slice()); } catch (e) { console.error(e); }
+    }
+  }
+  function setSelection(ids, quiet) {
+    var next = new Set(ids);
+    var same = next.size === selected.size && selectedIds().every(function (id) { return next.has(id); });
+    selected = next;
+    render();
+    if (!same && !quiet) emitSelect();
+    return !same;
+  }
+  // Ids that left the canvas (undo, redo, setState, a lost screenshot) leave the selection.
+  function pruneSelection() {
+    if (!selected.size) return;
+    var have = byId(items), gone = false;
+    selected.forEach(function (id) { if (!have.has(id)) { selected.delete(id); gone = true; } });
+    if (gone) emitSelect();
+  }
+  function moveItem(it, dx, dy) {
+    var o = Object.assign({}, it);
+    function mp(q) { return [r1(q[0] + dx), r1(q[1] + dy)]; }
+    if (it.t === "pen") o.pts = it.pts.map(mp);
+    else if (it.t === "line" || it.t === "arrow") { o.a = mp(it.a); o.b = mp(it.b); }
+    else { o.x = r1(it.x + dx); o.y = r1(it.y + dy); }
+    return o;
+  }
+  function moved(dx, dy) {
+    return items.map(function (it) { return selected.has(it.id) ? moveItem(it, dx, dy) : it; });
+  }
+  // The one selected screenshot (handles and the size label), or null.
+  function soleShot(list) {
+    if (selected.size !== 1) return null;
+    var id = selected.values().next().value;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].t === "shot" ? list[i] : null;
+    return null;
+  }
+  function toScreen(x, y) { return [(x - view.x) * view.z, (y - view.y) * view.z]; }
+  // Corners in screen px: nw, ne, sw, se.
+  function corners(it) {
+    var a = toScreen(it.x, it.y), b = toScreen(it.x + it.w, it.y + it.h);
+    return { nw: [a[0], a[1]], ne: [b[0], a[1]], sw: [a[0], b[1]], se: [b[0], b[1]] };
+  }
+  function handleAt(s) {
+    var it = soleShot(items);
+    if (!it) return null;
+    var c = corners(it), r = HANDLE / 2 + 3;
+    for (var k in c) if (Math.abs(s[0] - c[k][0]) <= r && Math.abs(s[1] - c[k][1]) <= r) return { it: it, corner: k };
+    return null;
+  }
+  function selectDown(e, p) {
+    var s = screenPoint(e);
+    var h = handleAt(s);
+    if (h) {
+      var it = h.it;
+      var ax = h.corner[1] === "w" ? it.x + it.w : it.x;
+      var ay = h.corner[0] === "n" ? it.y + it.h : it.y;
+      drag = { kind: "resize", it: it, corner: h.corner, ax: ax, ay: ay, preview: null };
+      return;
+    }
+    var hit = hitItem(p);
+    if (hit && e.shiftKey) {
+      var ids = selectedIds();
+      if (selected.has(hit.id)) ids = ids.filter(function (id) { return id !== hit.id; });
+      else ids.push(hit.id);
+      setSelection(ids);
+      drag = { kind: "none" };
+      return;
+    }
+    if (hit) {
+      var was = selected.has(hit.id);
+      if (!was) setSelection([hit.id]);
+      drag = { kind: "move", sx: s[0], sy: s[1], start: p, dx: 0, dy: 0, preview: null, pick: was ? hit.id : null };
+      updateCursor(s);
+      return;
+    }
+    var before = selectedIds();
+    var base = e.shiftKey ? before : [];
+    setSelection(base, true);
+    drag = { kind: "box", start: p, cur: p, base: base, before: before };
+    render();
+  }
+  function selectMove(e) {
+    var s = screenPoint(e);
+    if (!drag) { updateCursor(s); return; }
+    var p = canvasPoint(e);
+    if (drag.kind === "move") {
+      if (!drag.preview && Math.hypot(s[0] - drag.sx, s[1] - drag.sy) < 3) return;
+      drag.dx = r1(p[0] - drag.start[0]);
+      drag.dy = r1(p[1] - drag.start[1]);
+      drag.preview = moved(drag.dx, drag.dy);
+      render();
+    } else if (drag.kind === "box") {
+      drag.cur = p;
+      var r = norm({ x: drag.start[0], y: drag.start[1], w: p[0] - drag.start[0], h: p[1] - drag.start[1] });
+      var ids = drag.base.slice();
+      items.forEach(function (it) {
+        if (ids.indexOf(it.id) < 0 && overlaps(r, cachedBounds(it))) ids.push(it.id);
+      });
+      setSelection(ids, true);
+    } else if (drag.kind === "resize") {
+      var it = drag.it, ratio = it.w / it.h;
+      var w = Math.max(Math.abs(p[0] - drag.ax), Math.abs(p[1] - drag.ay) * ratio);
+      var h = w / ratio;
+      var k = Math.max(MIN_SIDE / w, MIN_SIDE / h, 1); // the shorter side stays at least MIN_SIDE
+      w = r1(w * k); h = r1(h * k);
+      var next = Object.assign({}, it, {
+        w: w, h: h,
+        x: r1(drag.corner[1] === "w" ? drag.ax - w : drag.ax),
+        y: r1(drag.corner[0] === "n" ? drag.ay - h : drag.ay),
+      });
+      drag.next = next;
+      drag.preview = items.map(function (x) { return x.id === it.id ? next : x; });
+      render();
+    }
+  }
+  function selectUp() {
+    var d = drag;
+    drag = null;
+    if (d.kind === "move") {
+      if (d.preview && (d.dx || d.dy)) commitItems(moved(d.dx, d.dy));
+      else if (!d.preview && d.pick) setSelection([d.pick]); // a plain click inside a selection picks just that item
+      else render();
+    } else if (d.kind === "box") {
+      // The box already set the selection live; tell listeners once, if it changed.
+      var now = selectedIds();
+      render();
+      if (now.length !== d.before.length || now.some(function (id, i) { return id !== d.before[i]; })) emitSelect();
+    } else if (d.kind === "resize") {
+      var n = d.next;
+      if (n && (n.w !== d.it.w || n.h !== d.it.h) && items.some(function (x) { return x.id === n.id; })) {
+        commitItems(items.map(function (x) { return x.id === n.id ? n : x; }));
+      } else render();
+    } else render();
+  }
+  function updateCursor(s) {
+    var c = "";
+    if (tool === "select" && !locked) {
+      var h = handleAt(s);
+      if (h) c = h.corner === "nw" || h.corner === "se" ? "nwse-resize" : "nesw-resize";
+      else {
+        var hit = hitItem(toCanvas(s));
+        if (hit && selected.has(hit.id)) c = "move";
+      }
+    }
+    if (c !== selectCursor) { selectCursor = c; setPanCursor(); }
+  }
+  function nudge(dx, dy) {
+    if (!selected.size || locked) return;
+    commitItems(moved(dx, dy));
+  }
+  function deleteSelection() {
+    if (!selected.size || locked) return;
+    var gone = new Set(selected);
+    selected = new Set();
+    commitItems(items.filter(function (it) { return !gone.has(it.id); }));
+    emitSelect();
+  }
+  // Outline around each selected item, handles and the size label for a
+  // single screenshot, and the selection box; drawn in screen px.
+  function paintSelection() {
+    var list = (drag && drag.preview) || items;
+    var shot = soleShot(list);
+    if (selLabel) {
+      if (shot) {
+        var tl = toScreen(shot.x, shot.y);
+        selLabel.textContent = "Screenshot · " + Math.round(shot.nw) + " × " + Math.round(shot.nh);
+        selLabel.style.left = Math.round(tl[0]) + "px";
+        selLabel.style.top = Math.round(tl[1] - 24) + "px";
+        selLabel.hidden = false;
+      } else selLabel.hidden = true;
+    }
+    var boxing = drag && drag.kind === "box" && drag.cur !== drag.start;
+    if (!selected.size && !boxing) return;
+    var accent = css.select;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = accent;
+    list.forEach(function (it) {
+      if (!selected.has(it.id)) return;
+      var b = cachedBounds(it), m = it.t === "shot" ? 0 : STROKE / 2 * view.z + 4;
+      var a = toScreen(b.x, b.y);
+      ctx.strokeRect(a[0] - m, a[1] - m, b.w * view.z + 2 * m, b.h * view.z + 2 * m);
+    });
+    if (shot) {
+      var c = corners(shot);
+      ctx.fillStyle = css.handle;
+      for (var k in c) {
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(c[k][0] - HANDLE / 2, c[k][1] - HANDLE / 2, HANDLE, HANDLE, 2);
+        else ctx.rect(c[k][0] - HANDLE / 2, c[k][1] - HANDLE / 2, HANDLE, HANDLE);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    if (boxing) {
+      var a0 = toScreen(drag.start[0], drag.start[1]), a1 = toScreen(drag.cur[0], drag.cur[1]);
+      var x = Math.min(a0[0], a1[0]), y = Math.min(a0[1], a1[1]), w = Math.abs(a1[0] - a0[0]), h = Math.abs(a1[1] - a0[1]);
+      ctx.fillStyle = withAlpha(accent, 0.08);
+      ctx.fillRect(x, y, w, h);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+    }
+    ctx.restore();
   }
 
   // Two-finger scroll pans; ⌘ + scroll and pinch (wheel with ctrlKey) zoom around the pointer.
@@ -812,6 +1050,7 @@
     if (!textEdit.hidden) finishText();
     tool = t;
     board.setAttribute("data-tool", t);
+    if (t !== "select") { drag = null; setSelection([]); selectCursor = ""; setPanCursor(); }
     document.querySelectorAll("[data-tool]").forEach(function (b) {
       if (b === board) return;
       var on = b.getAttribute("data-tool") === t;
@@ -855,7 +1094,7 @@
   function setStatus(text) { statusEl.textContent = text || ""; }
   function setLocked(v) {
     locked = !!v;
-    if (locked) { cancelText(); live = null; erased = null; }
+    if (locked) { cancelText(); live = null; erased = null; drag = null; selectCursor = ""; setPanCursor(); }
     note.readOnly = locked;
     refreshUi();
     render();
@@ -905,6 +1144,24 @@
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
       return;
+    }
+    // Select: V picks the tool; arrows nudge, Delete/Backspace and ⌘⌫ remove the
+    // selection (⌘⌫ with nothing selected clears everything), Escape drops it.
+    var a = document.activeElement;
+    if (a !== textEdit && a !== note && !locked) {
+      if (e.key === "Backspace" && mod && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (selected.size) deleteSelection(); else clearAll();
+        return;
+      }
+      if (!mod && !e.altKey && !typing()) {
+        var step = e.shiftKey ? 10 : 1;
+        var arrows = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+        if ((e.key === "v" || e.key === "V") && !e.shiftKey) { e.preventDefault(); setTool("select"); return; }
+        if (selected.size && arrows[e.key] && !drag) { e.preventDefault(); nudge(arrows[e.key][0], arrows[e.key][1]); return; }
+        if (selected.size && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); deleteSelection(); return; }
+        if (selected.size && e.key === "Escape") { e.preventDefault(); setSelection([]); return; }
+      }
     }
     // Space held: drag pans.
     if (e.code === "Space" && !mod && !typing() && !keyboardButton()) {
@@ -982,6 +1239,13 @@
     // Hooks for the select tool
     hitItem: function (p, slop) { var it = hitItem(p, slop); return it ? JSON.parse(JSON.stringify(it)) : null; },
     boundsOf: boundsOf,
+    // Selection (Select tool): ids in drawing order
+    select: function (ids) {
+      var have = byId(items);
+      setSelection((Array.isArray(ids) ? ids : []).filter(function (id) { return have.has(id); }));
+    },
+    selection: selectedIds,
+    onSelect: function (fn) { return subscribe(selListeners, fn); },
     // View
     getView: getView,
     setView: setView,
