@@ -5,8 +5,6 @@
 
   var S = window.Sumi;
   var A = window.araniko || null;
-  var SAVE_AFTER = 1000;
-  var DRAFT_MAX = 990000; // the store takes up to 1 MB per value; keep a little room
   var DRAFT_SIDE = 1600;
   var TITLE_MAX = 60;
 
@@ -98,120 +96,320 @@
     S.setIdleLabel();
   }
 
-  // ---------- Drafts: araniko.storage key "draft" = {state, note}, per project ----------
+
+  // ---------- Drafts, per project (araniko.storage) ----------
+  // "draft"    = {v:2, items, note, views:{page?, sheet?}}: no image data.
+  // "pic:<id>" = that screenshot as a JPEG data URL, ≤1600px long side, on the board colour.
+  // Saved as soon as a change is finished, the note 300 ms after typing, the view 500 ms after
+  // it settles, and everything at once when the page is left. Every write on leave is a posted
+  // message fired in the same call, so the app can still carry it out after the screen closes.
   var store = A && A.storage && typeof A.storage.get === "function" ? A.storage : null;
+  var PIC = "pic:";
+  var VALUE_MAX = 1040000; // the store takes up to 1 MiB per value (as written-out JSON); keep a little room
+  var TOTAL_MAX = 5 * 1024 * 1024 - 32768; // 5 MiB per plugin and project, keys included
+  var NOTE_AFTER = 300;
+  var VIEW_AFTER = 500;
+  var RESTORED_FOR = 3000;
+
+  var savedEl = document.getElementById("saved");
+  var restoredEl = document.getElementById("restored");
+
   var loaded = !store; // no saving until this project's draft has been read
   var applying = false;
-  var timer = 0;
+  var gen = 0; // bumped on project switch; async work from an older project is dropped
   var projectId = null;
-  var shrunk = { src: null, out: null }; // last picture shrunk for the draft
+  var win = "page"; // "page" (sidebar page) or "sheet" (anything else): one saved view each
+  var noteTimer = 0, viewTimer = 0, restoredTimer = 0;
+  var otherViews = {}; // views as stored, so this window's save keeps the other window's
+  var lastItems = null; // items JSON as of the last save
+  var lastNote = null;
+  var lastDraft = null; // draft JSON as last written
+  var prepared = new Map(); // shot id -> its saved copy (JPEG data URL), ready ahead of any save
+  var preparing = new Set();
+  var written = new Map(); // shot id -> the data URL stored under pic:<id>
+  var stored = new Set(); // ids with a pic:<id> key in storage (from storage.list, then tracked)
+  var shown = 0; // change counter; "Saved" shows only for the latest change
+
+  function show(el, on) { if (el) el.hidden = !on; }
+  function bytes(s) {
+    // UTF-8 length; data URLs and ids are ASCII, so this only costs anything for the note.
+    var n = s.length;
+    for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); if (c > 0x7f) n += c > 0x7ff ? 2 : 1; }
+    return n;
+  }
+  function shotsOf(items) { return items.filter(function (it) { return it.t === "shot"; }); }
 
   S.onChange(function () {
     if (applying) return;
     if (result && !sending) setResult(null);
-    if (!S.getState().picture) keepEl.hidden = true;
-    schedule();
-  });
-  function schedule() {
+    shown++;
+    show(savedEl, false);
+    var state = S.getState();
+    prepareShots(state.items);
     if (!store || !loaded) return;
-    clearTimeout(timer);
-    timer = setTimeout(save, SAVE_AFTER);
+    var itemsJson = JSON.stringify(state.items);
+    if (itemsJson !== lastItems) {
+      clearTimeout(noteTimer); noteTimer = 0;
+      save({ state: state, user: true });
+    } else if (S.getNote() !== lastNote) {
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(function () { noteTimer = 0; save({ user: true }); }, NOTE_AFTER);
+    }
+  });
+  if (typeof S.onView === "function") {
+    S.onView(function () {
+      if (!store || !loaded || applying) return;
+      clearTimeout(viewTimer);
+      viewTimer = setTimeout(function () { viewTimer = 0; save({}); }, VIEW_AFTER);
+    });
   }
-  function flush() {
-    if (!timer) return;
-    clearTimeout(timer);
-    save();
+
+  // Leaving: write everything now, without waiting on anything.
+  function leave() {
+    clearTimeout(noteTimer); noteTimer = 0;
+    clearTimeout(viewTimer); viewTimer = 0;
+    if (store && loaded) save({ leave: true });
   }
+  window.addEventListener("pagehide", leave);
+  window.addEventListener("beforeunload", leave);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") leave(); else watchProject();
+  });
+  window.addEventListener("focus", watchProject);
 
   // A JPEG of at most 1600px on the long side, on the board colour (JPEG has no transparency).
   function shrink(src) {
-    if (shrunk.src === src) return Promise.resolve(shrunk.out);
     return new Promise(function (resolve) {
       var img = new Image();
       img.onload = function () {
-        var k = Math.min(1, DRAFT_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-        var c = document.createElement("canvas");
-        c.width = Math.max(1, Math.round(img.naturalWidth * k));
-        c.height = Math.max(1, Math.round(img.naturalHeight * k));
-        var g = c.getContext("2d");
-        g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--sc-board").trim() || "#121417";
-        g.fillRect(0, 0, c.width, c.height);
-        g.drawImage(img, 0, 0, c.width, c.height);
-        var out = c.toDataURL("image/jpeg", 0.85);
-        shrunk = { src: src, out: out };
-        resolve(out);
+        try {
+          var k = Math.min(1, DRAFT_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+          var c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(img.naturalWidth * k));
+          c.height = Math.max(1, Math.round(img.naturalHeight * k));
+          var g = c.getContext("2d");
+          g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--sc-board").trim() || "#121417";
+          g.fillRect(0, 0, c.width, c.height);
+          g.drawImage(img, 0, 0, c.width, c.height);
+          resolve(c.toDataURL("image/jpeg", 0.85));
+        } catch (e) { resolve(null); }
       };
       img.onerror = function () { resolve(null); };
       img.src = src;
     });
   }
 
-  function save() {
-    timer = 0;
-    if (!store) return;
-    var state = S.getState();
+  // Each new screenshot gets its saved copy made straight away, so no save waits on an image.
+  function prepareShots(items) {
+    shotsOf(items).forEach(function (it) {
+      var id = it.id;
+      if (prepared.has(id) || preparing.has(id)) return;
+      var src = S.getShot(id);
+      if (!src) return; // its image is still coming from storage
+      preparing.add(id);
+      var g = gen;
+      shrink(src).then(function (out) {
+        if (g !== gen) return;
+        preparing.delete(id);
+        // If it won't shrink, the original is the copy when it fits in one value.
+        prepared.set(id, out || (src.length + 2 <= VALUE_MAX ? src : ""));
+        if (store && loaded) save({}); // writes pic:<id> now, if it fits
+      });
+    });
+  }
+
+  function warn(e) { console.warn("[Sumi] draft not saved:", (e && e.message) || e); }
+  function setPic(id, src) {
+    written.set(id, src);
+    stored.add(id);
+    store.set(PIC + id, src).catch(function (e) {
+      if (written.get(id) === src) written.delete(id); // try again on the next save
+      warn(e);
+    });
+  }
+  function deletePic(id) {
+    written.delete(id);
+    stored.delete(id);
+    store.delete(PIC + id).catch(function () {});
+  }
+
+  // Everything is fired synchronously: deletes first (to make room), then the draft, then the
+  // screenshots newest first. o.leave: a shot whose copy isn't ready goes as its original when
+  // that fits in one value. o.user: show "Saved" when the draft lands.
+  function save(o) {
+    o = o || {};
+    if (!store || !loaded) return;
+    var state = o.state || S.getState();
     var text = S.getNote();
-    if (!state.marks.length && !state.picture && !text.trim()) {
-      keepEl.hidden = true;
-      store.delete("draft").catch(function () {});
+    var itemsJson = JSON.stringify(state.items);
+    lastItems = itemsJson;
+    lastNote = text;
+
+    if (!state.items.length && !text.trim()) {
+      show(keepEl, false);
+      stored.forEach(deletePic);
+      if (lastDraft !== "") {
+        lastDraft = "";
+        store.delete("draft").catch(function () {});
+      }
       return;
     }
-    var pic = state.picture ? shrink(state.picture.src) : Promise.resolve(null);
-    pic.then(function (src) {
-      var kept = true;
-      if (state.picture) {
-        if (src) state.picture.src = src;
-        if (!src || JSON.stringify({ state: state, note: text }).length > DRAFT_MAX) {
-          state.picture = null;
-          kept = false;
-        }
+
+    var views = {};
+    Object.keys(otherViews).forEach(function (k) { views[k] = otherViews[k]; });
+    views[win] = S.getView ? S.getView() : state.view;
+    otherViews = views;
+    var draft = { v: 2, items: state.items, note: text, views: views };
+    var draftJson = JSON.stringify(draft);
+    var total = bytes("draft") + bytes(draftJson);
+
+    // Screenshots newest first (later in the list = added later); once one doesn't fit, the
+    // older ones aren't kept either.
+    var shots = shotsOf(state.items);
+    var ids = new Set(shots.map(function (it) { return it.id; }));
+    var keep = [], decided = new Set(), dropped = 0, full = false;
+    for (var i = shots.length - 1; i >= 0; i--) {
+      var id = shots[i].id;
+      var src = prepared.get(id);
+      if (src === undefined && o.leave) {
+        var orig = S.getShot(id);
+        src = orig && orig.length + 2 <= VALUE_MAX ? orig : "";
       }
-      keepEl.hidden = kept;
-      return store.set("draft", { state: state, note: text });
-    }).catch(function (e) { console.warn("[Sumi] draft not saved:", e && e.message); });
+      if (src === undefined) {
+        // Not ready yet: written when its copy is. Until then whatever is stored stays.
+        if (written.has(id)) total += PIC.length + id.length + written.get(id).length + 2;
+        continue;
+      }
+      decided.add(id);
+      var size = PIC.length + id.length + src.length + 2;
+      if (!src || src.length + 2 > VALUE_MAX) { dropped++; continue; }
+      if (full || total + size > TOTAL_MAX) { full = true; dropped++; continue; }
+      total += size;
+      keep.push([id, src]);
+    }
+    var keepIds = new Set(keep.map(function (k) { return k[0]; }));
+
+    stored.forEach(function (id) {
+      if (!ids.has(id) || (decided.has(id) && !keepIds.has(id))) deletePic(id);
+    });
+    if (draftJson !== lastDraft) {
+      lastDraft = draftJson;
+      var mine = shown;
+      store.set("draft", draft).then(function () {
+        if (o.user && mine === shown) show(savedEl, true);
+      }, function (e) {
+        if (lastDraft === draftJson) lastDraft = null;
+        warn(e);
+      });
+    }
+    keep.forEach(function (k) { if (written.get(k[0]) !== k[1]) setPic(k[0], k[1]); });
+
+    if (dropped) {
+      keepEl.textContent = shots.length + " screenshots. " + (dropped === 1
+        ? "The oldest one isn't kept if you leave; send now or remove one."
+        : "The oldest " + dropped + " aren't kept if you leave; send now or remove " + dropped + ".");
+    }
+    show(keepEl, dropped > 0);
+  }
+
+  function value(r) {
+    // get() answers {value}; take a bare value too.
+    return r && typeof r === "object" && !Array.isArray(r) && "value" in r && Object.keys(r).length === 1 ? r.value : r;
+  }
+  function validView(v) {
+    return v && typeof v === "object" && isFinite(v.x) && isFinite(v.y) && isFinite(v.z) && v.z > 0;
   }
 
   function load() {
     if (!store) return;
     loaded = false;
-    store.get("draft").then(function (d) {
+    var g = gen;
+    var listed = typeof store.list === "function"
+      ? store.list().then(function (r) { return r; }, function () { return null; })
+      : Promise.resolve(null);
+    Promise.all([store.get("draft"), listed]).then(function (rs) {
+      if (g !== gen) return null;
+      var d = value(rs[0]);
+      var l = rs[1];
+      var keys = (l && Array.isArray(l.keys) && l.keys) || (Array.isArray(l) ? l : []);
+      keys.forEach(function (k) { if (typeof k === "string" && k.indexOf(PIC) === 0) stored.add(k.slice(PIC.length)); });
       // Don't overwrite anything drawn while the draft was loading.
-      if (d && typeof d === "object" && S.isEmpty() && !S.getNote()) {
-        applying = true;
-        try {
-          if (d.state) S.setState(d.state);
-          S.setNote(typeof d.note === "string" ? d.note : "");
-        } finally { applying = false; }
+      if (!d || typeof d !== "object" || !S.isEmpty() || S.getNote()) return null;
+      var legacy = !!d.state;
+      applying = true;
+      try {
+        if (legacy) {
+          S.setState(d.state); // 0.2: {marks, picture}; the engine converts it
+        } else if (Array.isArray(d.items)) {
+          otherViews = d.views && typeof d.views === "object" ? d.views : {};
+          Object.keys(otherViews).forEach(function (k) { if (!validView(otherViews[k])) delete otherViews[k]; });
+          var st = { v: 2, items: d.items };
+          if (otherViews[win]) st.view = otherViews[win];
+          S.setState(st);
+        }
+        S.setNote(typeof d.note === "string" ? d.note : "");
+      } finally { applying = false; }
+      var state = S.getState();
+      if (state.items.length || S.getNote()) {
+        show(restoredEl, true);
+        clearTimeout(restoredTimer);
+        restoredTimer = setTimeout(function () { show(restoredEl, false); }, RESTORED_FOR);
       }
-    }, function () {}).then(function () { loaded = true; });
+      if (legacy) { lastDraft = null; return null; } // its picture is in the state; saved as v2 below
+      lastDraft = JSON.stringify({ v: 2, items: state.items, note: S.getNote(), views: otherViews });
+      // Each screenshot's saved copy; one that's missing or won't load is dropped by the engine.
+      return Promise.all(shotsOf(state.items).map(function (it) {
+        return store.get(PIC + it.id).then(value, function () { return null; }).then(function (src) {
+          if (g !== gen) return;
+          var ok = typeof src === "string" && /^data:image\/(png|jpeg);base64,/.test(src);
+          if (ok) { prepared.set(it.id, src); written.set(it.id, src); stored.add(it.id); }
+          return S.setShot(it.id, ok ? src : "data:image/png;base64,AA==");
+        });
+      }));
+    }, function (e) { console.warn("[Sumi] draft not loaded:", (e && e.message) || e); })
+      .then(function () {
+        if (g !== gen) return;
+        loaded = true;
+        var state = S.getState();
+        prepareShots(state.items);
+        save({ state: state }); // a 0.2 draft becomes v2; anything drawn while loading is kept
+      });
   }
 
+  function placeOf(c) { return c && c.place === "sidebar-page" ? "page" : "sheet"; }
+
   // The app reloads the screen when the sidebar picker switches project. If the context ever
-  // changes in place instead, drop what's pending (it can't reach the old project any more)
-  // and load the new project's draft.
+  // changes in place instead, save the current project first, then load the next one's draft.
   function watchProject() {
     if (!A || typeof A.context !== "function") return;
     A.context().then(function (c) {
       var id = c && c.project && c.project.id;
-      if (!id) return;
+      if (!id || id === projectId) return;
       if (projectId === null) { projectId = id; return; }
-      if (id === projectId) return;
+      leave(); // fired now, while the old project's state is still here
       projectId = id;
-      clearTimeout(timer); timer = 0;
+      win = placeOf(c);
+      gen++;
       setResult(null);
-      keepEl.hidden = true;
+      show(keepEl, false);
+      show(savedEl, false);
+      show(restoredEl, false);
+      prepared.clear(); preparing.clear(); written.clear(); stored.clear();
+      otherViews = {}; lastItems = null; lastNote = null; lastDraft = null;
       S.setContext(c);
       applying = true;
       try { S.reset(); } finally { applying = false; }
       load();
     }, function () {});
   }
-  window.addEventListener("focus", watchProject);
-  document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") flush(); else watchProject();
-  });
-  window.addEventListener("pagehide", flush);
 
-  watchProject();
-  load();
+  // Start: learn the window type and project, then read the draft.
+  if (A && typeof A.context === "function") {
+    A.context().then(function (c) {
+      win = placeOf(c);
+      if (c && c.project && c.project.id && projectId === null) projectId = c.project.id;
+    }, function () {}).then(load);
+  } else {
+    load();
+  }
 })();
