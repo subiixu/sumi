@@ -8,17 +8,15 @@
 </head>
 <body data-layout="sidebar">
 <div class="app">
-  <header class="head">
+  <!-- The app's own top bar names Sumi and holds the project picker; this one stays hidden (sumi.js fills #for). -->
+  <header class="head" hidden>
     <span class="title">Sumi</span>
     <span class="for" id="for"></span>
-    <span class="grow"></span>
-    <button type="button" class="ib" data-act="undo" data-icon="undo" aria-label="Undo" title="Undo (⌘Z)"></button>
-    <button type="button" class="ib" data-act="redo" data-icon="redo" aria-label="Redo" title="Redo (⇧⌘Z)"></button>
-    <button type="button" class="ib" data-act="clear" data-icon="clear" aria-label="Clear the sketch" title="Clear the sketch"></button>
   </header>
 
   <div class="stage">
     <div class="tools" role="toolbar" aria-label="Drawing tools">
+      <button type="button" class="ib" data-tool="select" data-icon="select" aria-label="Select and move" title="Select and move (V)"></button>
       <button type="button" class="ib" data-tool="pen" data-icon="pen" aria-label="Pen" title="Pen"></button>
       <button type="button" class="ib" data-tool="arrow" data-icon="arrow" aria-label="Arrow" title="Arrow"></button>
       <button type="button" class="ib" data-tool="line" data-icon="line" aria-label="Line" title="Line"></button>
@@ -28,20 +26,17 @@
       <button type="button" class="ib" data-tool="eraser" data-icon="eraser" aria-label="Eraser" title="Eraser"></button>
       <span class="sep" aria-hidden="true"></span>
       <button type="button" class="ib" data-act="picture" data-icon="picture" aria-label="Paste screenshot" title="Paste screenshot"></button>
-      <span class="sep sep-colours" aria-hidden="true"></span>
-      <span class="grow sheet-only" aria-hidden="true"></span>
+      <span class="sep" aria-hidden="true"></span>
       <div class="colours" role="radiogroup" aria-label="Colour">
-        <button type="button" class="sw" data-colour="white" aria-label="White" title="White"></button>
-        <button type="button" class="sw" data-colour="blue" aria-label="Blue" title="Blue"></button>
-        <button type="button" class="sw" data-colour="orange" aria-label="Orange" title="Orange"></button>
-        <button type="button" class="sw" data-colour="red" aria-label="Red" title="Red"></button>
+        <button type="button" class="sw" data-colour="green" role="radio" aria-checked="true" aria-label="Green" title="Green"></button>
+        <button type="button" class="sw" data-colour="blue" role="radio" aria-checked="false" aria-label="Blue" title="Blue"></button>
+        <button type="button" class="sw" data-colour="orange" role="radio" aria-checked="false" aria-label="Orange" title="Orange"></button>
+        <button type="button" class="sw" data-colour="red" role="radio" aria-checked="false" aria-label="Red" title="Red"></button>
       </div>
-      <div class="hist sheet-only">
-        <span class="sep" aria-hidden="true"></span>
-        <button type="button" class="ib" data-act="undo" data-icon="undo" aria-label="Undo" title="Undo (⌘Z)"></button>
-        <button type="button" class="ib" data-act="redo" data-icon="redo" aria-label="Redo" title="Redo (⇧⌘Z)"></button>
-        <button type="button" class="ib" data-act="clear" data-icon="clear" aria-label="Clear the sketch" title="Clear the sketch"></button>
-      </div>
+      <span class="grow" aria-hidden="true"></span>
+      <button type="button" class="ib" data-act="undo" data-icon="undo" aria-label="Undo" title="Undo (⌘Z)"></button>
+      <button type="button" class="ib" data-act="redo" data-icon="redo" aria-label="Redo" title="Redo (⇧⌘Z)"></button>
+      <button type="button" class="ib" data-act="clear" data-icon="clear" aria-label="Clear the sketch" title="Clear the sketch (⌘⌫)"></button>
     </div>
 
     <div class="board" id="board">
@@ -51,12 +46,19 @@
         <div class="empty-2">or paste a screenshot with ⌘V</div>
       </div>
       <input type="text" class="text-edit" id="textEdit" aria-label="Text on the sketch" hidden spellcheck="false" autocomplete="off">
+      <div class="sel-label" id="selLabel" aria-hidden="true" hidden></div>
+      <div class="restored" id="restored" role="status" hidden>Your sketch from earlier is back.</div>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button type="button" class="zb" data-act="zoom-out" data-icon="minus" aria-label="Zoom out" title="Zoom out (⌘−)"></button>
+        <button type="button" class="zt" data-act="fit" title="Fit everything">Fit<span class="sr" data-zoom>100%</span></button>
+        <button type="button" class="zb" data-act="zoom-in" data-icon="plus" aria-label="Zoom in" title="Zoom in (⌘+)"></button>
+      </div>
     </div>
 
     <div class="bar">
-      <label class="note-label" for="note">What should Nayo do?</label>
-      <textarea id="note" class="note" rows="1" placeholder="What should Nayo do?"></textarea>
-      <div class="keep" id="keep" hidden>The picture isn't kept if you leave this page.</div>
+      <label class="sr" for="note">What should Nayo do?</label>
+      <input type="text" id="note" class="note" placeholder="What should Nayo do?" spellcheck="true" autocomplete="off">
+      <span class="saved" id="saved" hidden><span data-icon="tick" aria-hidden="true"></span>Saved</span>
       <div class="foot">
         <span class="result-icon" id="resultIcon" aria-hidden="true"></span>
         <span class="status" id="status" role="status"></span>
@@ -64,6 +66,7 @@
         <button type="button" class="ghost" id="newSketch" hidden>New sketch</button>
         <button type="button" class="send" id="send" disabled><span data-icon="send" aria-hidden="true"></span><span class="send-label">Send to Nayo</span></button>
       </div>
+      <div class="keep" id="keep" hidden>The picture isn't kept if you leave this page.</div>
     </div>
   </div>
   <input type="file" id="file" accept="image/png,image/jpeg" hidden>

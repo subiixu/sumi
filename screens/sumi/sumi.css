@@ -4,8 +4,8 @@
 :root {
   --sc-app: var(--surface-app, #0d0e10);
   --sc-panel: var(--surface-card, #16181b);
-  --sc-board: var(--surface-sunken, #121417);
-  --sc-dot: var(--border-card, #23272d);
+  --sc-board: #0f1114;
+  --sc-dot: #1f2329;
   --sc-raised: var(--surface-raised, #1b1e22);
   --sc-ring: var(--border-card, #23272d);
   --sc-on: var(--surface-selected, #2a2e35);
@@ -19,10 +19,10 @@
   /* The four mark colours: green (default), blue, orange, red. */
   --sc-green: #a6f2c9;
   --sc-blue: var(--blue, #6ea8fe);
-  --sc-orange: var(--amber, #e9b949);
-  --sc-red: var(--red, #f27474);
-  /* Green replaced white; the old white swatch shows green until the new tool row lands. */
-  --sc-white: var(--sc-green);
+  --sc-orange: #f5a35c;
+  --sc-red: #ff7a7a;
+  /* Selection outline, handles and the "Screenshot · W × H" label. */
+  --sc-select: var(--blue, #6ea8fe);
   --sc-sans: var(--font-sans, Geist, -apple-system, system-ui, sans-serif);
   --sc-mono: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
 }
@@ -31,7 +31,7 @@ html[data-theme="light"] {
   --sc-app: #f7f7f5;
   --sc-panel: #f1f1ee;
   --sc-board: #fbfbfa;
-  --sc-dot: #dcdcd7;
+  --sc-dot: #d3d3cd;
   --sc-raised: #ffffff;
   --sc-ring: #e2e2de;
   --sc-on: #e8e8e4;
@@ -44,42 +44,132 @@ html[data-theme="light"] {
   --sc-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
   --sc-green: #1f8f5a;
   --sc-blue: #2f6fd6;
-  --sc-orange: #c7851a;
+  --sc-orange: #b3701a;
   --sc-red: #d64545;
+  --sc-select: #2f6fd6;
 }
 
-html, body { margin: 0; height: 100%; background: var(--sc-app); color: var(--sc-text); }
-body { font-family: var(--sc-sans); font-size: 13px; -webkit-font-smoothing: antialiased; overflow: hidden; }
+html, body { margin: 0; height: 100%; background: var(--sc-bg); color: var(--sc-text); }
+body { --sc-bg: var(--sc-app); font-family: var(--sc-sans); font-size: 13px; -webkit-font-smoothing: antialiased; overflow: hidden; }
+html:has(body[data-layout="sheet"]), body[data-layout="sheet"] { --sc-bg: var(--sc-panel); background: var(--sc-panel); }
 * { box-sizing: border-box; }
 button { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
 .grow { flex: 1; }
-body[data-layout="sidebar"] .sheet-only { display: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 svg.i { width: 16px; height: 16px; flex: none; fill: none; display: block; }
 
 .app { height: 100%; display: flex; flex-direction: column; }
+/* The app's own top bar names Sumi and holds the project picker. */
+.head { display: none; }
 
-/* Buttons */
+/* ---------- One layout for both windows: tool row, canvas, bar ----------
+   Full tab (01, data-layout=sidebar): 30px buttons, 15px dots.
+   Side sheet (02, data-layout=sheet): 27px buttons, 13px dots. */
+.stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 16px; }
+body[data-layout="sheet"] .stage { padding: 10px 12px 12px; }
+
+/* Tool row */
+.tools { flex: none; min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 1px; }
 .ib {
-  width: 32px; height: 32px; flex: none; padding: 0; border: 0; border-radius: 8px;
+  width: 30px; height: 30px; flex: none; padding: 0; border: 0; border-radius: 8px;
   background: none; color: var(--sc-muted); display: flex; align-items: center; justify-content: center; cursor: pointer;
 }
+body[data-layout="sheet"] .ib { width: 27px; height: 27px; }
 .ib:hover:not(:disabled) { background: var(--sc-hover); color: var(--sc-text); }
 .ib.on { background: var(--sc-on); color: var(--sc-text); }
 .ib:disabled { color: var(--sc-dim); cursor: default; }
-.ib:focus-visible, .sw:focus-visible, .send:focus-visible { outline: 2px solid var(--sc-blue); outline-offset: 1px; }
-.sw { width: 18px; height: 18px; flex: none; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
-.sw[data-colour="white"] { background: var(--sc-white); }
-.sw[data-colour="blue"] { background: var(--sc-blue); }
-.sw[data-colour="orange"] { background: var(--sc-orange); }
-.sw[data-colour="red"] { background: var(--sc-red); }
-.sw.on { box-shadow: 0 0 0 2px var(--sc-raised), 0 0 0 3.5px currentColor; }
-.sw[data-colour="white"].on { color: var(--sc-white); }
-.sw[data-colour="blue"].on { color: var(--sc-blue); }
-.sw[data-colour="orange"].on { color: var(--sc-orange); }
-.sw[data-colour="red"].on { color: var(--sc-red); }
-.sep { flex: none; background: var(--sc-sep); }
-.colours { display: flex; gap: 8px; }
+.sep { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--sc-sep); }
+body[data-layout="sheet"] .sep { margin: 0 4px; }
+.colours { flex: none; display: flex; align-items: center; gap: 9px; padding: 0 6px 0 4px; }
+body[data-layout="sheet"] .colours { gap: 6px; padding: 0 4px 0 2px; }
+.sw { width: 15px; height: 15px; flex: none; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
+body[data-layout="sheet"] .sw { width: 13px; height: 13px; }
+.sw:disabled { opacity: 0.4; cursor: default; }
+.sw[data-colour="green"] { background: var(--sc-green); color: var(--sc-green); }
+.sw[data-colour="blue"] { background: var(--sc-blue); color: var(--sc-blue); }
+.sw[data-colour="orange"] { background: var(--sc-orange); color: var(--sc-orange); }
+.sw[data-colour="red"] { background: var(--sc-red); color: var(--sc-red); }
+.sw[aria-checked="true"] { box-shadow: 0 0 0 2px var(--sc-bg), 0 0 0 3.5px currentColor; }
+.ib:focus-visible, .sw:focus-visible, .zb:focus-visible, .zt:focus-visible, .send:focus-visible { outline: 2px solid var(--sc-blue); outline-offset: 1px; }
+/* A narrow side sheet: tighter separators and dots so the row still fits on one line. */
+@media (max-width: 455px) {
+  body[data-layout="sheet"] .tools { column-gap: 0; }
+  body[data-layout="sheet"] .sep { margin: 0 2px; }
+  body[data-layout="sheet"] .colours { gap: 5px; padding: 0 3px; }
+}
 
+/* Canvas: dotted, 12px radius, thin border. sumi.js moves and scales the dots inline with the view. */
+.board {
+  position: relative; flex: 1; min-height: 0; border-radius: 12px; overflow: hidden; touch-action: none;
+  background-color: var(--sc-board);
+  background-image: radial-gradient(var(--sc-dot) 1.2px, transparent 1.2px);
+  background-size: 20px 20px;
+  box-shadow: 0 0 0 1px var(--sc-ring);
+}
+.board canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+.board[data-tool="select"] canvas { cursor: default; }
+.board[data-tool="text"] canvas { cursor: text; }
+.board[data-tool="eraser"] canvas { cursor: cell; }
+.board.locked canvas { cursor: default; }
+.board.drop { box-shadow: 0 0 0 1px var(--sc-ring), inset 0 0 0 2px var(--sc-blue); }
+.empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; pointer-events: none; text-align: center; color: var(--sc-faint);
+}
+.empty-1 { font-size: 15px; color: var(--sc-muted); }
+.empty-2 { font-size: 12.5px; }
+.text-edit {
+  position: absolute; z-index: 2; margin: 0; padding: 0; border: 0; outline: none; background: transparent;
+  font-family: var(--sc-mono); font-size: 18px; line-height: 24px; height: 24px; min-width: 2ch;
+  caret-color: currentColor;
+}
+/* "Screenshot · W × H" above a selected screenshot; sumi.js sets left and top. */
+.sel-label {
+  position: absolute; z-index: 2; left: 0; top: 0; font-size: 11px; line-height: 16px; color: var(--sc-select);
+  white-space: nowrap; pointer-events: none;
+}
+/* "Your sketch from earlier is back." at the top centre for a few seconds. */
+.restored {
+  position: absolute; z-index: 3; top: 10px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 20px);
+  padding: 4px 10px; border-radius: 8px; background: var(--sc-raised); box-shadow: 0 0 0 1px var(--sc-ring);
+  font-size: 12px; color: var(--sc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+
+/* Zoom pill: the only thing floating on the canvas, bottom-left. */
+.zoom {
+  position: absolute; z-index: 3; left: 10px; bottom: 10px; height: 32px; padding: 0 3px; border-radius: 10px;
+  background: var(--sc-raised); box-shadow: var(--sc-pill-shadow), 0 0 0 1px var(--sc-ring);
+  display: flex; align-items: center;
+}
+:root { --sc-pill-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); }
+html[data-theme="light"] { --sc-pill-shadow: 0 6px 18px rgba(0, 0, 0, 0.08); }
+.zb {
+  width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--sc-muted);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.zb svg.i { width: 14px; height: 14px; }
+.zt { height: 26px; min-width: 36px; padding: 0 6px; border: 0; border-radius: 7px; background: none; color: var(--sc-text); font-size: 12px; cursor: pointer; }
+.zb:hover:not(:disabled), .zt:hover { background: var(--sc-hover); color: var(--sc-text); }
+.zb:disabled { color: var(--sc-dim); cursor: default; }
+
+/* Bar under the canvas: note, Saved, Send. */
+.bar {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; padding: 6px 6px 6px 14px; border-radius: 12px;
+  background: var(--sc-raised); box-shadow: 0 0 0 1px var(--sc-ring);
+}
+.note {
+  flex: 1; min-width: 0; height: 32px; padding: 0; border: 0; outline: none; background: none;
+  font: inherit; font-size: 13px; color: var(--sc-text);
+}
+.note::placeholder { color: var(--sc-faint); }
+.saved { flex: none; display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--sc-faint); white-space: nowrap; }
+.saved svg.i { width: 13px; height: 13px; }
+.foot { flex: none; min-width: 0; max-width: 70%; display: flex; align-items: center; gap: 10px; }
+.foot .grow { display: none; }
+.keep { flex-basis: 100%; padding: 2px 0 4px; font-size: 12px; color: var(--sc-faint); }
+
+/* Send: the only filled light button. */
 .send {
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 0; border-radius: 8px;
   background: var(--sc-text); color: var(--sc-app); font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer;
@@ -91,97 +181,6 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; display: block; }
 .status { font-size: 12px; color: var(--sc-faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status:empty { display: none; }
 
-/* Board */
-.board {
-  position: relative; border-radius: 12px; overflow: hidden; touch-action: none;
-  background-color: var(--sc-board);
-  background-image: radial-gradient(var(--sc-dot) 1px, transparent 1px);
-  background-size: 20px 20px;
-}
-.board canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
-.board[data-tool="text"] canvas { cursor: text; }
-.board[data-tool="eraser"] canvas { cursor: cell; }
-.board.locked canvas { cursor: default; }
-.board.drop { box-shadow: inset 0 0 0 2px var(--sc-blue); }
-.empty {
-  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 6px; pointer-events: none; text-align: center; color: var(--sc-faint);
-}
-.empty[hidden] { display: none; }
-.empty-1 { font-size: 15px; color: var(--sc-muted); }
-.empty-2 { font-size: 12.5px; }
-.text-edit {
-  position: absolute; z-index: 2; margin: 0; padding: 0; border: 0; outline: none; background: transparent;
-  font-family: var(--sc-mono); font-size: 18px; line-height: 24px; height: 24px; min-width: 2ch;
-  caret-color: currentColor;
-}
-
-/* Note */
-.note {
-  font: inherit; font-size: 13px; color: var(--sc-text); background: none; border: 0; outline: none; resize: none;
-}
-.note::placeholder { color: var(--sc-faint); }
-.note-label { font-size: 12px; color: var(--sc-faint); }
-
-/* ---------- Sidebar page (01) ---------- */
-body[data-layout="sidebar"] .head { height: 44px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 16px; }
-body[data-layout="sidebar"] .head .title,
-body[data-layout="sidebar"] .head .for { display: none; }
-body[data-layout="sidebar"] .stage { position: relative; flex: 1; min-height: 0; margin: 0 16px 16px; }
-body[data-layout="sidebar"] .board { position: absolute; inset: 0; }
-body[data-layout="sidebar"] .tools {
-  position: absolute; z-index: 3; left: 16px; top: 16px; width: 44px; padding: 6px; border-radius: 12px;
-  background: var(--sc-raised); box-shadow: 0 0 0 1px var(--sc-ring);
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-}
-body[data-layout="sidebar"] .sep { width: 20px; height: 1px; margin: 4px 0; }
-body[data-layout="sidebar"] .colours { flex-direction: column; padding: 4px 0; }
-body[data-layout="sidebar"] .bar {
-  position: absolute; z-index: 3; left: 50%; bottom: 20px; transform: translateX(-50%);
-  width: min(600px, calc(100% - 32px)); padding: 6px 6px 6px 14px; border-radius: 12px;
-  background: var(--sc-raised); box-shadow: var(--sc-shadow), 0 0 0 1px var(--sc-ring);
-  display: flex; align-items: center; gap: 10px;
-}
-body[data-layout="sidebar"] .note-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-body[data-layout="sidebar"] .note { flex: 1; min-width: 0; height: 18px; margin: 7px 0; padding: 0; line-height: 18px; overflow-y: auto; white-space: pre-wrap; }
-body[data-layout="sidebar"] .foot { flex: none; display: flex; align-items: center; gap: 10px; max-width: 60%; }
-body[data-layout="sidebar"] .foot .grow { display: none; }
-
-/* ---------- Side sheet from the project top bar (02) ---------- */
-html:has(body[data-layout="sheet"]), body[data-layout="sheet"] { background: var(--sc-panel); }
-/* The app's sheet header already names Sumi, so the plugin's own title row is gone here;
-   Undo, Redo and Clear sit at the right end of the tool row instead. */
-body[data-layout="sheet"] .head { display: none; }
-body[data-layout="sheet"] .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-body[data-layout="sheet"] .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 2px; padding: 10px 12px; }
-body[data-layout="sheet"] .tools .ib { width: 28px; height: 28px; }
-body[data-layout="sheet"] .tools > .sep { display: none; }
-body[data-layout="sheet"] .sep { width: 1px; height: 18px; margin: 0 6px; }
-body[data-layout="sheet"] .colours { gap: 7px; padding: 0 4px; }
-body[data-layout="sheet"] .hist { display: flex; align-items: center; gap: 2px; flex: none; }
-body[data-layout="sheet"] .sw { width: 14px; height: 14px; }
-/* Too narrow for one row: the colours drop below instead of squeezing a button. */
-@media (max-width: 455px) {
-  body[data-layout="sheet"] .colours { order: 1; flex-basis: 100%; justify-content: flex-end; padding: 2px 4px 0; }
-}
-/* Narrower still: the tools keep row one; Undo, Redo, Clear and the colours share row two. */
-@media (max-width: 368px) {
-  body[data-layout="sheet"] .tools { row-gap: 4px; }
-  body[data-layout="sheet"] .tools > .grow { flex-basis: 100%; height: 0; }
-  body[data-layout="sheet"] .hist { order: 1; }
-  body[data-layout="sheet"] .hist .sep { display: none; }
-  body[data-layout="sheet"] .colours { order: 2; flex-basis: auto; margin-left: auto; padding: 0 4px; }
-}
-body[data-layout="sheet"] .sw.on { box-shadow: 0 0 0 2px var(--sc-panel), 0 0 0 3.5px currentColor; }
-body[data-layout="sheet"] .board { flex: 1; min-height: 0; margin: 0 12px; }
-body[data-layout="sheet"] .bar { flex: none; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-body[data-layout="sheet"] .note {
-  width: 100%; height: calc(2 * 1.45em + 20px); padding: 10px 12px; line-height: 1.45; border-radius: 12px;
-  background: var(--sc-raised); box-shadow: 0 0 0 1px var(--sc-ring);
-}
-body[data-layout="sheet"] .note::placeholder { color: transparent; }
-body[data-layout="sheet"] .foot { display: flex; align-items: center; gap: 10px; }
-
 /* ---------- Send states (03) ---------- */
 :root { --sc-done: var(--cyan, #74cde0); }
 html[data-theme="light"] { --sc-done: #1f8ea3; }
@@ -191,22 +190,18 @@ html[data-theme="light"] { --sc-done: #1f8ea3; }
 }
 .ghost:hover { background: var(--sc-on); }
 .ghost:focus-visible { outline: 2px solid var(--sc-blue); outline-offset: 1px; }
-.ghost[hidden] { display: none; }
 .result-icon { display: none; flex: none; width: 15px; height: 15px; }
 .result-icon svg.i { width: 15px; height: 15px; }
 body[data-result="sent"] .result-icon { display: flex; color: var(--sc-done); }
 body[data-result="waiting"] .result-icon { display: flex; color: var(--sc-muted); }
 body[data-result] .status { font-size: 12.5px; color: var(--sc-text); }
 body[data-result="limit"] .status { color: var(--sc-muted); }
-.keep { font-size: 12px; color: var(--sc-faint); }
-.keep[hidden] { display: none; }
-/* Sidebar: the message takes the note's place in the bar; clicking it brings the note back. */
+body[data-result] .saved { display: none; }
+/* Full tab: the message takes the note's place in the bar; clicking it brings the note back (send.js). */
 body[data-layout="sidebar"][data-result] .note { display: none; }
-body[data-layout="sidebar"][data-result] .foot { flex: 1; max-width: none; min-width: 0; }
+body[data-layout="sidebar"][data-result] .foot { flex: 1; max-width: none; min-width: 0; height: 32px; }
 body[data-layout="sidebar"][data-result] .foot .grow { display: block; flex: 1; }
 body[data-layout="sidebar"][data-result] .status { cursor: text; }
-body[data-layout="sidebar"] .keep {
-  position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); width: max-content; max-width: 100%;
-  padding: 4px 10px; border-radius: 8px; background: var(--sc-raised); box-shadow: 0 0 0 1px var(--sc-ring); pointer-events: none;
-}
-body[data-layout="sheet"] .keep { margin-top: -2px; }
+/* Side sheet: the note stays; the message and its buttons take a second line in the bar. */
+body[data-layout="sheet"][data-result] .foot { flex-basis: 100%; max-width: none; padding: 4px 0 0; }
+body[data-layout="sheet"][data-result] .foot .grow { display: block; flex: 1; }
