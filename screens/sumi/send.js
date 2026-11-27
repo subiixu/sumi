@@ -1,9 +1,9 @@
-// Scratch, phase 2: sending the sketch to Nayo, the send states, and a per-project draft.
-// Uses window.Scratch (scratch.js) and window.araniko (araniko.js, given by Araniko).
+// Sumi, phase 2: sending the sketch to Nayo, the send states, and a per-project draft.
+// Uses window.Sumi (sumi.js) and window.araniko (araniko.js, given by Araniko).
 (function () {
   "use strict";
 
-  var S = window.Scratch;
+  var S = window.Sumi;
   var A = window.araniko || null;
   var SAVE_AFTER = 1000;
   var DRAFT_MAX = 990000; // the store takes up to 1 MB per value; keep a little room
@@ -22,7 +22,7 @@
     return (c.project && c.project.name) || "this project";
   }
   function icon(name) {
-    var p = window.SCRATCH_ICONS && window.SCRATCH_ICONS[name];
+    var p = window.SUMI_ICONS && window.SUMI_ICONS[name];
     return p ? '<svg class="i" viewBox="0 0 24 24" fill="none">' + p + "</svg>" : "";
   }
 
@@ -61,7 +61,7 @@
   S.onSend = function (o) {
     if (sending) return;
     if (!A || typeof A.sendBrief !== "function") {
-      setResult("error", "Open Scratch in Araniko to send it.");
+      setResult("error", "Open Sumi in Araniko to send it.");
       return;
     }
     sending = true;
@@ -71,7 +71,7 @@
     var text = (o.note || "").trim();
     S.exportImage().then(function (pic) {
       if (!pic) throw new Error("Draw something first.");
-      var line = "The sketch is attached as a picture. It was drawn in Scratch.";
+      var line = "The sketch is attached as a picture. It was drawn in Sumi.";
       return A.sendBrief({
         title: titleFrom(text),
         brief: text ? text + "\n\n" + line : line,
@@ -168,7 +168,7 @@
       }
       keepEl.hidden = kept;
       return store.set("draft", { state: state, note: text });
-    }).catch(function (e) { console.warn("[Scratch] draft not saved:", e && e.message); });
+    }).catch(function (e) { console.warn("[Sumi] draft not saved:", e && e.message); });
   }
 
   function load() {

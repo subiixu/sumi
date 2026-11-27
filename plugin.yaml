@@ -1,23 +1,24 @@
-name: scratch
-title: Scratch
-summary: Draw or mark up a screenshot and send it to Nayo
+name: sumi
+title: Sumi
+summary: Sketch ideas, annotate screenshots, and send them straight to Nayo.
 author: Araniko team
-version: 0.1.2
+version: 0.2.0
 icon: PaintBoardIcon
+logo: logo.png
 category: feedback-testing
 needs:
   araniko: ">=2.16.0"
 screens:
   - id: page
     place: sidebar-page
-    title: Scratch
+    title: Sumi
     icon: PaintBoardIcon
-    entry: screens/scratch/index.html
+    entry: screens/sumi/index.html
   - id: sheet
     place: project-topbar-button
-    title: Scratch
+    title: Sumi
     icon: PaintBoardIcon
-    entry: screens/scratch/index.html
+    entry: screens/sumi/index.html
 can:
   send_briefs: true
   send_pictures: true

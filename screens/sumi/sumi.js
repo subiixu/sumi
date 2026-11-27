@@ -1,7 +1,7 @@
-// Scratch: a small drawing board for sending sketches to Nayo.
+// Sumi: a small drawing board for sending sketches to Nayo.
 // Marks are plain JSON in board coordinates (CSS px from the board's centre),
 // so the board can be saved as a draft and redrawn at any frame size.
-// window.Scratch exposes getState/setState/onChange/exportImage for phase 2.
+// window.Sumi exposes getState/setState/onChange/exportImage for phase 2.
 (function () {
   "use strict";
 
@@ -27,7 +27,7 @@
 
   // ---------- Icons ----------
   document.querySelectorAll("[data-icon]").forEach(function (el) {
-    var p = window.SCRATCH_ICONS && window.SCRATCH_ICONS[el.getAttribute("data-icon")];
+    var p = window.SUMI_ICONS && window.SUMI_ICONS[el.getAttribute("data-icon")];
     if (p) el.insertAdjacentHTML("afterbegin", '<svg class="i" viewBox="0 0 24 24" fill="none" aria-hidden="true">' + p + "</svg>");
   });
 
@@ -526,7 +526,7 @@
   sendBtn.addEventListener("click", function () {
     if (sendBtn.disabled) return;
     if (typeof api.onSend === "function") api.onSend({ note: note.value, state: getState() });
-    else exportImage().then(function (out) { console.log("[Scratch] Send is wired in phase 2", out && out.name); });
+    else exportImage().then(function (out) { console.log("[Sumi] Send is wired in phase 2", out && out.name); });
   });
   note.addEventListener("input", function () {
     if (blocked) { blocked = false; refreshUi(); }
@@ -555,7 +555,7 @@
     var sheet = context.place === "project-topbar-button";
     body.setAttribute("data-layout", sheet ? "sheet" : "sidebar");
     note.rows = sheet ? 2 : 1;
-    note.placeholder = sheet ? "" : "Note for Nayo";
+    note.placeholder = sheet ? "" : "What should Nayo do?";
     var name = context.project && context.project.name;
     $("#for").textContent = name ? "for " + name : "";
     if (!locked) setIdleLabel(); // not while "Sending…" shows
@@ -615,6 +615,6 @@
     setContext: applyContext,
     onSend: null,
   };
-  window.Scratch = api;
+  window.Sumi = api;
   boot();
 })();

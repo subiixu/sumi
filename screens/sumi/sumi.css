@@ -1,4 +1,4 @@
-/* Scratch: one screen, two layouts (body[data-layout] = sidebar | sheet).
+/* Sumi: one screen, two layouts (body[data-layout] = sidebar | sheet).
    Colours come from the app's tokens (araniko.js serves tokens.css); the
    fallbacks keep it working when opened in a plain browser. */
 :root {
@@ -147,7 +147,7 @@ body[data-layout="sidebar"] .foot .grow { display: none; }
 
 /* ---------- Side sheet from the project top bar (02) ---------- */
 html:has(body[data-layout="sheet"]), body[data-layout="sheet"] { background: var(--sc-panel); }
-/* The app's sheet header already names Scratch, so the plugin's own title row is gone here;
+/* The app's sheet header already names Sumi, so the plugin's own title row is gone here;
    Undo, Redo and Clear sit at the right end of the tool row instead. */
 body[data-layout="sheet"] .head { display: none; }
 body[data-layout="sheet"] .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
