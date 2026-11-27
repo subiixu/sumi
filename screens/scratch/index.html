@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scratch</title>
+<link rel="stylesheet" href="scratch.css">
+</head>
+<body data-layout="sidebar">
+<div class="app">
+  <header class="head">
+    <span class="title">Scratch</span>
+    <span class="for" id="for"></span>
+    <span class="grow"></span>
+    <button type="button" class="ib" data-act="undo" data-icon="undo" aria-label="Undo" title="Undo (⌘Z)"></button>
+    <button type="button" class="ib" data-act="redo" data-icon="redo" aria-label="Redo" title="Redo (⇧⌘Z)"></button>
+    <button type="button" class="ib" data-act="clear" data-icon="clear" aria-label="Clear the sketch" title="Clear the sketch"></button>
+  </header>
+
+  <div class="stage">
+    <div class="tools" role="toolbar" aria-label="Drawing tools">
+      <button type="button" class="ib" data-tool="pen" data-icon="pen" aria-label="Pen" title="Pen"></button>
+      <button type="button" class="ib" data-tool="arrow" data-icon="arrow" aria-label="Arrow" title="Arrow"></button>
+      <button type="button" class="ib" data-tool="line" data-icon="line" aria-label="Line" title="Line"></button>
+      <button type="button" class="ib" data-tool="box" data-icon="box" aria-label="Box" title="Box (Shift for a square)"></button>
+      <button type="button" class="ib" data-tool="circle" data-icon="circle" aria-label="Circle" title="Circle (Shift for a round one)"></button>
+      <button type="button" class="ib" data-tool="text" data-icon="text" aria-label="Text" title="Text"></button>
+      <button type="button" class="ib" data-tool="eraser" data-icon="eraser" aria-label="Eraser" title="Eraser"></button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" class="ib" data-act="picture" data-icon="picture" aria-label="Add a picture" title="Add a picture"></button>
+      <span class="sep sep-colours" aria-hidden="true"></span>
+      <span class="grow sheet-only" aria-hidden="true"></span>
+      <div class="colours" role="radiogroup" aria-label="Colour">
+        <button type="button" class="sw" data-colour="white" aria-label="White" title="White"></button>
+        <button type="button" class="sw" data-colour="blue" aria-label="Blue" title="Blue"></button>
+        <button type="button" class="sw" data-colour="orange" aria-label="Orange" title="Orange"></button>
+        <button type="button" class="sw" data-colour="red" aria-label="Red" title="Red"></button>
+      </div>
+      <div class="hist sheet-only">
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="ib" data-act="undo" data-icon="undo" aria-label="Undo" title="Undo (⌘Z)"></button>
+        <button type="button" class="ib" data-act="redo" data-icon="redo" aria-label="Redo" title="Redo (⇧⌘Z)"></button>
+        <button type="button" class="ib" data-act="clear" data-icon="clear" aria-label="Clear the sketch" title="Clear the sketch"></button>
+      </div>
+    </div>
+
+    <div class="board" id="board">
+      <canvas id="canvas"></canvas>
+      <div class="empty" id="empty">
+        <div class="empty-1">Draw here</div>
+        <div class="empty-2">or paste a screenshot with ⌘V</div>
+      </div>
+      <input type="text" class="text-edit" id="textEdit" aria-label="Text on the sketch" hidden spellcheck="false" autocomplete="off">
+    </div>
+
+    <div class="bar">
+      <label class="note-label" for="note">Note for Nayo</label>
+      <textarea id="note" class="note" rows="1" placeholder="Note for Nayo"></textarea>
+      <div class="keep" id="keep" hidden>The picture isn't kept if you leave this page.</div>
+      <div class="foot">
+        <span class="result-icon" id="resultIcon" aria-hidden="true"></span>
+        <span class="status" id="status" role="status"></span>
+        <span class="grow"></span>
+        <button type="button" class="ghost" id="newSketch" hidden>New sketch</button>
+        <button type="button" class="send" id="send" disabled><span data-icon="send" aria-hidden="true"></span><span class="send-label">Send to Nayo</span></button>
+      </div>
+    </div>
+  </div>
+  <input type="file" id="file" accept="image/png,image/jpeg" hidden>
+</div>
+<script src="icons.js"></script>
+<script src="scratch.js"></script>
+<script src="send.js"></script>
+</body>
+</html>
