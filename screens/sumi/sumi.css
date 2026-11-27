@@ -16,15 +16,17 @@
   --sc-faint: var(--text-faint, #8a919a);
   --sc-dim: var(--text-dim, #5e646c);
   --sc-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  /* The four mark colours: text, accent, warning, danger. */
-  --sc-white: var(--text-primary, #ecedef);
+  /* The four mark colours: green (default), blue, orange, red. */
+  --sc-green: #a6f2c9;
   --sc-blue: var(--blue, #6ea8fe);
   --sc-orange: var(--amber, #e9b949);
   --sc-red: var(--red, #f27474);
+  /* Green replaced white; the old white swatch shows green until the new tool row lands. */
+  --sc-white: var(--sc-green);
   --sc-sans: var(--font-sans, Geist, -apple-system, system-ui, sans-serif);
   --sc-mono: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
 }
-/* Light theme: keep the board and marks readable; white marks use the text colour. */
+/* Light theme: keep the board and marks readable; the mark colours are darker versions that read on light. */
 html[data-theme="light"] {
   --sc-app: #f7f7f5;
   --sc-panel: #f1f1ee;
@@ -40,7 +42,7 @@ html[data-theme="light"] {
   --sc-faint: #737a83;
   --sc-dim: #b4b8be;
   --sc-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  --sc-white: #1b1e22;
+  --sc-green: #1f8f5a;
   --sc-blue: #2f6fd6;
   --sc-orange: #c7851a;
   --sc-red: #d64545;

@@ -1,7 +1,9 @@
-// Sumi: a small drawing board for sending sketches to Nayo.
-// Marks are plain JSON in board coordinates (CSS px from the board's centre),
-// so the board can be saved as a draft and redrawn at any frame size.
-// window.Sumi exposes getState/setState/onChange/exportImage for phase 2.
+// Sumi: an edgeless canvas for sending sketches to Nayo.
+// The sketch is one ordered list of items (screenshots, marks, text) in canvas
+// units. Zoom and pan are only the view: view = {x, y, z} is the canvas point
+// at the board's top-left and the zoom (1 = 100%). Screenshot image data lives
+// outside the items, in `shots` (id -> {src, img}), so the state stays small.
+// window.Sumi exposes the model for the save, select and send code.
 (function () {
   "use strict";
 
@@ -11,7 +13,15 @@
   var PAD = 24;
   var MAX_SIDE = 2400;
   var MAX_PNG = 5 * 1024 * 1024;
-  var COLOURS = ["white", "blue", "orange", "red"];
+  var COLOURS = ["green", "blue", "orange", "red"];
+  var MARKS = ["pen", "arrow", "line", "box", "circle", "text"];
+  var Z_MIN = 0.1, Z_MAX = 4;
+  var STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+  var FIT_PAD = 40; // screen px around everything when fitting
+  var NUDGE = 24; // canvas units a new screenshot moves while it would sit on another
+  var DOT = 20; // dot grid spacing in canvas units
+  var ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+  var SRC_RE = /^data:image\/(png|jpeg);base64,/;
 
   var $ = function (s) { return document.querySelector(s); };
   var body = document.body;
@@ -32,103 +42,239 @@
   });
 
   // ---------- Model ----------
-  var marks = [];
-  var picture = null; // {src, x, y, w, h}
+  // items: shots first (always below), then marks and text in drawing order.
+  // Committed items are never mutated: every change builds a new array, so
+  // undo/redo can keep plain references.
+  var items = [];
+  var shots = new Map(); // id -> {src, img, mips}; kept after removal so undo restores it
+  var view = { x: 0, y: 0, z: 1 };
+  var needFit = true; // fit once the board has a size
   var undoStack = [];
   var redoStack = [];
   var listeners = [];
+  var viewListeners = [];
   var tool = "pen";
-  var colour = "white";
+  var colour = "green";
   var live = null; // the mark being drawn
   var locked = false;
   var W = 0, H = 0, dpr = 1;
-  // View scale: 1 unless a loaded sketch is bigger than the board, then it's drawn smaller to fit.
-  // Stored coordinates never change; pointer input maps back through 1/k.
-  var k = 1;
   var blocked = false; // Send off until the next change (after the hourly limit)
-  var images = new Map(); // src -> HTMLImageElement
-  var erased = null; // indexes the eraser has touched during a drag
+  var erased = null; // ids the eraser has touched during a drag
 
-  function snapshot() { return { marks: marks, picture: picture }; }
-  function commit(next) {
-    undoStack.push(snapshot());
+  function newId() {
+    var id;
+    do {
+      var a = new Uint8Array(6);
+      if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+      else for (var i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+      id = Array.prototype.map.call(a, function (b) { return (b % 36).toString(36); }).join("") + Date.now().toString(36).slice(-2);
+    } while (items.some(function (it) { return it.id === id; }) || shots.has(id));
+    return id;
+  }
+  // Screenshots below every mark and text; otherwise the order is kept.
+  function ordered(list) {
+    return list.filter(function (it) { return it.t === "shot"; })
+      .concat(list.filter(function (it) { return it.t !== "shot"; }));
+  }
+  function commitItems(next) {
+    undoStack.push(items);
     if (undoStack.length > 200) undoStack.shift();
     redoStack = [];
-    marks = next.marks;
-    picture = next.picture;
+    items = ordered(next);
     changed();
   }
   function undo() {
     if (!undoStack.length || locked) return;
-    redoStack.push(snapshot());
-    var s = undoStack.pop();
-    marks = s.marks; picture = s.picture;
+    redoStack.push(items);
+    items = undoStack.pop();
     changed();
   }
   function redo() {
     if (!redoStack.length || locked) return;
-    undoStack.push(snapshot());
-    var s = redoStack.pop();
-    marks = s.marks; picture = s.picture;
+    undoStack.push(items);
+    items = redoStack.pop();
     changed();
   }
   function clearAll() {
-    if (locked || (!marks.length && !picture)) return;
-    commit({ marks: [], picture: null });
+    if (locked || !items.length) return;
+    commitItems([]);
   }
-  function isEmpty() { return !marks.length && !picture; }
+  function isEmpty() { return !items.length; }
   function changed() {
     blocked = false;
-    if (isEmpty()) k = 1;
     refreshUi();
     render();
+    emitChange();
+  }
+  function emitChange() {
+    var s = getState();
     for (var i = 0; i < listeners.length; i++) {
-      try { listeners[i](getState()); } catch (e) { console.error(e); }
+      try { listeners[i](s); } catch (e) { console.error(e); }
     }
   }
+  function getView() { return { x: r2(view.x), y: r2(view.y), z: Math.round(view.z * 10000) / 10000 }; }
   function getState() {
-    return JSON.parse(JSON.stringify({ v: 1, marks: marks, picture: picture }));
+    return JSON.parse(JSON.stringify({ v: 2, items: items, view: getView() }));
   }
+  // Accepts a v2 state {v:2, items, view} or a 0.2 state {marks, picture}.
+  // A v2 view is applied if present; otherwise the canvas is fitted.
   function setState(json) {
     var s = typeof json === "string" ? JSON.parse(json) : json || {};
-    marks = Array.isArray(s.marks) ? s.marks.filter(validMark) : [];
-    picture = validPicture(s.picture) ? s.picture : null;
-    if (picture) imageFor(picture.src);
+    var next = [], ids = {};
+    function take(it) {
+      if (!it.id || !ID_RE.test(it.id) || ids[it.id]) it.id = newId();
+      ids[it.id] = true;
+      next.push(it);
+    }
+    if (Array.isArray(s.items)) {
+      s.items.forEach(function (raw) { var it = cleanItem(raw); if (it) take(it); });
+    } else {
+      // 0.2: the picture becomes one screenshot, marks keep their positions; white is now green.
+      var p = s.picture;
+      if (p && typeof p.src === "string" && SRC_RE.test(p.src) && num(p.x) && num(p.y) && p.w > 0 && p.h > 0) {
+        var shot = { id: newId(), t: "shot", x: p.x, y: p.y, w: p.w, h: p.h, nw: p.w, nh: p.h };
+        take(shot);
+        loadShot(shot.id, p.src, function (img) { shot.nw = img.naturalWidth; shot.nh = img.naturalHeight; });
+      }
+      (Array.isArray(s.marks) ? s.marks : []).forEach(function (m) {
+        if (!m || typeof m !== "object") return;
+        var c = Object.assign({}, m, { c: m.c === "white" ? "green" : m.c });
+        delete c.id;
+        c = cleanItem(c);
+        if (c) take(c);
+      });
+    }
+    items = ordered(next);
+    // Forget images nothing refers to any more (history starts again here).
+    shots.forEach(function (_, id) { if (!ids[id]) shots.delete(id); });
     undoStack = []; redoStack = [];
     cancelText();
-    fitView();
+    live = null; erased = null;
+    if (s.view && validView(s.view)) setView(s.view); else fit();
     changed();
   }
   function num(n) { return typeof n === "number" && isFinite(n); }
-  function pt(p) { return Array.isArray(p) && num(p[0]) && num(p[1]); }
-  function validMark(m) {
-    if (!m || COLOURS.indexOf(m.c) < 0) return false;
-    switch (m.t) {
-      case "pen": return Array.isArray(m.pts) && m.pts.length > 0 && m.pts.every(pt);
-      case "line": case "arrow": return pt(m.a) && pt(m.b);
-      case "box": case "circle": return num(m.x) && num(m.y) && num(m.w) && num(m.h);
-      case "text": return num(m.x) && num(m.y) && typeof m.s === "string" && m.s.length > 0;
+  function pt(p) { return Array.isArray(p) && p.length >= 2 && num(p[0]) && num(p[1]); }
+  function validView(v) { return v && num(v.x) && num(v.y) && num(v.z) && v.z > 0; }
+  // A clean copy of a stored item with only the known fields, or null.
+  function cleanItem(m) {
+    if (!m || typeof m !== "object" || (m.t !== "shot" && MARKS.indexOf(m.t) < 0)) return null;
+    var out = { id: typeof m.id === "string" ? m.id : "", t: m.t };
+    if (m.t === "shot") {
+      if (!(num(m.x) && num(m.y) && m.w > 0 && m.h > 0 && num(m.w) && num(m.h))) return null;
+      out.x = m.x; out.y = m.y; out.w = m.w; out.h = m.h;
+      out.nw = num(m.nw) && m.nw > 0 ? m.nw : m.w;
+      out.nh = num(m.nh) && m.nh > 0 ? m.nh : m.h;
+      return out;
     }
-    return false;
-  }
-  function validPicture(p) {
-    return p && typeof p.src === "string" && /^data:image\/(png|jpeg);base64,/.test(p.src) && num(p.x) && num(p.y) && num(p.w) && num(p.h);
+    if (COLOURS.indexOf(m.c) < 0) return null;
+    out.c = m.c;
+    switch (m.t) {
+      case "pen":
+        if (!(Array.isArray(m.pts) && m.pts.length > 0 && m.pts.every(pt))) return null;
+        out.pts = m.pts.map(function (p) { return [p[0], p[1]]; });
+        return out;
+      case "line": case "arrow":
+        if (!(pt(m.a) && pt(m.b))) return null;
+        out.a = [m.a[0], m.a[1]]; out.b = [m.b[0], m.b[1]];
+        return out;
+      case "box": case "circle":
+        if (!(num(m.x) && num(m.y) && num(m.w) && num(m.h))) return null;
+        out.x = m.x; out.y = m.y; out.w = m.w; out.h = m.h;
+        return out;
+      case "text":
+        if (!(num(m.x) && num(m.y) && typeof m.s === "string" && m.s.length > 0)) return null;
+        out.x = m.x; out.y = m.y; out.s = m.s;
+        return out;
+    }
+    return null;
   }
   function r1(n) { return Math.round(n * 10) / 10; }
+  function r2(n) { return Math.round(n * 100) / 100; }
+  function clamp(n, a, b) { return Math.max(a, Math.min(b, n)); }
+
+  // ---------- Screenshot images ----------
+  // Loads src into shots[id]. onLoad gets the image; a src that fails to load
+  // drops the screenshot from the canvas (no error shown) and onFail runs.
+  function loadShot(id, src, onLoad, onFail) {
+    var img = new Image();
+    var entry = { src: src, img: img, mips: [] };
+    shots.set(id, entry);
+    img.onload = function () {
+      if (shots.get(id) !== entry) return;
+      if (onLoad) onLoad(img);
+      render();
+    };
+    img.onerror = function () {
+      if (shots.get(id) !== entry) return;
+      shots.delete(id);
+      dropShot(id);
+      if (onFail) onFail();
+    };
+    img.src = src;
+    return entry;
+  }
+  // A screenshot whose image can't be had leaves the canvas and the history.
+  function dropShot(id) {
+    function keep(list) { return list.filter(function (it) { return it.id !== id; }); }
+    var before = items.length;
+    items = keep(items);
+    undoStack = undoStack.map(keep);
+    redoStack = redoStack.map(keep);
+    if (items.length !== before) changed();
+  }
+  function ready(entry) { return entry && entry.img.complete && entry.img.naturalWidth > 0; }
+  // The image to draw for a shot shown `px` device pixels wide: the original,
+  // or a halved copy (built once, on demand) while it's still at least that wide.
+  function shotImage(entry, px) {
+    var src = entry.img, w = entry.img.naturalWidth, h = entry.img.naturalHeight;
+    for (var l = 0; l < 8; l++) {
+      var nw = Math.ceil(w / 2), nh = Math.ceil(h / 2);
+      if (nw < px || nw < 32 || nh < 32) break;
+      if (!entry.mips[l]) {
+        var c = document.createElement("canvas");
+        c.width = nw; c.height = nh;
+        var cx = c.getContext("2d");
+        cx.imageSmoothingQuality = "high";
+        cx.drawImage(src, 0, 0, nw, nh);
+        entry.mips[l] = c;
+      }
+      src = entry.mips[l]; w = nw; h = nh;
+    }
+    return src;
+  }
 
   // ---------- Colours & fonts ----------
-  var css = {};
+  var css = { glow: {} };
+  var probe = document.createElement("canvas").getContext("2d");
+  function withAlpha(col, a) {
+    probe.fillStyle = "#000";
+    probe.fillStyle = col;
+    var v = String(probe.fillStyle);
+    if (v[0] === "#" && v.length === 7) {
+      return "rgba(" + parseInt(v.slice(1, 3), 16) + "," + parseInt(v.slice(3, 5), 16) + "," + parseInt(v.slice(5, 7), 16) + "," + a + ")";
+    }
+    var m = v.match(/[\d.]+/g);
+    return m && m.length >= 3 ? "rgba(" + m[0] + "," + m[1] + "," + m[2] + "," + a + ")" : col;
+  }
   function readCss() {
     var cs = getComputedStyle(document.documentElement);
-    COLOURS.forEach(function (c) { css[c] = cs.getPropertyValue("--sc-" + c).trim() || "#ecedef"; });
+    COLOURS.forEach(function (c) {
+      css[c] = cs.getPropertyValue("--sc-" + c).trim() || (c === "green" ? "#a6f2c9" : "#ecedef");
+      css.glow[c] = withAlpha(css[c], 0.5);
+    });
     css.board = cs.getPropertyValue("--sc-board").trim() || "#121417";
+    css.dot = cs.getPropertyValue("--sc-dot").trim() || "#23272d";
     css.mono = cs.getPropertyValue("--sc-mono").trim() || "ui-monospace, Menlo, monospace";
+    bounds = new WeakMap();
   }
   function font() { return TEXT_SIZE + "px " + css.mono; }
 
   // ---------- Drawing ----------
-  function drawMark(c, m) {
-    c.strokeStyle = c.fillStyle = css[m.c];
+  function drawMark(c, m, glow) {
+    c.strokeStyle = c.fillStyle = css[m.c] || css.green;
+    c.shadowColor = css.glow[m.c] || "transparent";
+    c.shadowBlur = glow;
     c.lineWidth = STROKE;
     c.lineCap = "round";
     c.lineJoin = "round";
@@ -161,6 +307,19 @@
       c.fillText(m.s, m.x, m.y + TEXT_LINE / 2);
     }
   }
+  function drawShot(c, it, px, full) {
+    var entry = shots.get(it.id);
+    if (ready(entry)) {
+      c.drawImage(full ? entry.img : shotImage(entry, it.w * px), it.x, it.y, it.w, it.h);
+    } else {
+      // Not loaded yet (or supplied later through setShot): a faint frame where it goes.
+      c.save();
+      c.strokeStyle = css.dot;
+      c.lineWidth = 1 / px;
+      c.strokeRect(it.x, it.y, it.w, it.h);
+      c.restore();
+    }
+  }
   function arrowHead(m) {
     var ang = Math.atan2(m.b[1] - m.a[1], m.b[0] - m.a[0]);
     var len = Math.min(16, Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]) * 0.5);
@@ -171,24 +330,29 @@
   function norm(m) {
     return { x: Math.min(m.x, m.x + m.w), y: Math.min(m.y, m.y + m.h), w: Math.abs(m.w), h: Math.abs(m.h) };
   }
-  function imageFor(src) {
-    var img = images.get(src);
-    if (!img) {
-      img = new Image();
-      img.onload = render;
-      img.src = src;
-      images.set(src, img);
-    }
-    return img;
+  function overlaps(a, b) {
+    return a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
   }
-  function paint(c) {
-    if (picture) {
-      var img = imageFor(picture.src);
-      if (img.complete && img.naturalWidth) c.drawImage(img, picture.x, picture.y, picture.w, picture.h);
+  // Paints the items onto c, whose transform already maps canvas units.
+  // o.rect: only items meeting this canvas rect are drawn (null: all).
+  // o.px: device pixels per canvas unit. o.glow: shadow blur in device px.
+  // o.full: draw screenshots from their originals (export).
+  function paint(c, o) {
+    c.imageSmoothingQuality = "high";
+    var slack = STROKE + 4 / o.px;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (erased && erased.has(it.id)) continue; // already gone from view while erasing
+      if (o.rect) {
+        var b = cachedBounds(it);
+        if (!overlaps(o.rect, { x: b.x - slack, y: b.y - slack, w: b.w + 2 * slack, h: b.h + 2 * slack })) continue;
+      }
+      if (it.t === "shot") drawShot(c, it, o.px, o.full);
+      else drawMark(c, it, o.glow);
     }
-    // While erasing, marks the drag has touched are already gone from view.
-    for (var i = 0; i < marks.length; i++) if (!(erased && erased.has(i))) drawMark(c, marks[i]);
-    if (live && live.t !== "eraser") drawMark(c, live);
+    if (live && live.t !== "eraser") drawMark(c, live, o.glow);
+    c.shadowBlur = 0;
+    c.shadowColor = "transparent";
   }
   var queued = false;
   function render() {
@@ -198,39 +362,123 @@
       queued = false;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.setTransform(dpr * k, 0, 0, dpr * k, (dpr * W) / 2, (dpr * H) / 2);
-      paint(ctx);
+      var s = dpr * view.z;
+      ctx.setTransform(s, 0, 0, s, -view.x * s, -view.y * s);
+      paint(ctx, {
+        rect: { x: view.x, y: view.y, w: W / view.z, h: H / view.z },
+        px: s,
+        glow: 2 * dpr * Math.min(1, view.z),
+        full: false,
+      });
     });
   }
   function resize() {
     var r = board.getBoundingClientRect();
+    var oldW = W, oldH = H;
     W = r.width; H = r.height; dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(W * dpr));
     canvas.height = Math.max(1, Math.round(H * dpr));
-    fitView();
+    if (!W || !H) return;
+    if (needFit) fit();
+    else if (oldW && oldH) {
+      // Keep the canvas point at the centre where it was.
+      setViewRaw(view.x + (oldW - W) / (2 * view.z), view.y + (oldH - H) / (2 * view.z), view.z);
+    }
     render();
   }
-  // Scale the view so everything stored fits the board (never above 1).
-  function fitView() {
-    if (!W || !H) return;
-    var ext = [0, 0];
-    function grow(b) {
-      ext[0] = Math.max(ext[0], Math.abs(b.x), Math.abs(b.x + b.w));
-      ext[1] = Math.max(ext[1], Math.abs(b.y), Math.abs(b.y + b.h));
-    }
-    if (picture) grow(picture);
-    for (var i = 0; i < marks.length; i++) grow(norm(boundsOf(marks[i])));
-    var m = STROKE + 8;
-    k = Math.min(1, ext[0] ? (W / 2 - m) / ext[0] : 1, ext[1] ? (H / 2 - m) / ext[1] : 1);
-    if (!(k > 0.05)) k = 0.05;
-    textEdit.style.fontSize = TEXT_SIZE * k + "px";
-    textEdit.style.lineHeight = textEdit.style.height = TEXT_LINE * k + "px";
+
+  // ---------- View: zoom and pan ----------
+  function setViewRaw(x, y, z) {
+    if (!(num(x) && num(y) && num(z))) return;
+    z = clamp(z, Z_MIN, Z_MAX);
+    if (x === view.x && y === view.y && z === view.z) return;
+    view = { x: x, y: y, z: z };
+    viewChanged();
+  }
+  function setView(v) {
+    if (!validView(v)) return;
+    needFit = false;
+    setViewRaw(v.x, v.y, v.z);
+  }
+  var viewQueued = false;
+  function viewChanged() {
+    placeText();
+    paintDots();
+    refreshZoomUi();
+    render();
+    if (viewQueued) return;
+    viewQueued = true;
+    requestAnimationFrame(function () {
+      viewQueued = false;
+      var v = getView();
+      for (var i = 0; i < viewListeners.length; i++) {
+        try { viewListeners[i](v); } catch (e) { console.error(e); }
+      }
+    });
+  }
+  // The board's dot grid follows the view (spacing kept between 10 and 40 screen px).
+  function paintDots() {
+    var step = DOT * view.z;
+    while (step < 10) step *= 2;
+    while (step > 40) step /= 2;
+    var ox = -view.x * view.z, oy = -view.y * view.z;
+    board.style.backgroundSize = step + "px " + step + "px";
+    board.style.backgroundPosition = (((ox % step) + step) % step) + "px " + (((oy % step) + step) % step) + "px";
+  }
+  // Zoom to z keeping the canvas point under screen point (sx, sy) in place.
+  function zoomAt(z, sx, sy) {
+    z = clamp(z, Z_MIN, Z_MAX);
+    var cx = sx / view.z + view.x, cy = sy / view.z + view.y;
+    needFit = false;
+    setViewRaw(cx - sx / z, cy - sy / z, z);
+  }
+  function panBy(dx, dy) { // screen px
+    needFit = false;
+    setViewRaw(view.x + dx / view.z, view.y + dy / view.z, view.z);
+  }
+  function canZoomIn() { return view.z < Z_MAX - 1e-6; }
+  function canZoomOut() { return view.z > Z_MIN + 1e-6; }
+  function zoomIn() {
+    for (var i = 0; i < STEPS.length; i++) if (STEPS[i] > view.z * 1.001) return zoomAt(STEPS[i], W / 2, H / 2);
+  }
+  function zoomOut() {
+    for (var i = STEPS.length - 1; i >= 0; i--) if (STEPS[i] < view.z * 0.999) return zoomAt(STEPS[i], W / 2, H / 2);
+  }
+  // Everything in view with padding, never past 100%; empty: 100% with the origin in the middle.
+  function fit() {
+    if (!W || !H) { needFit = true; return; }
+    needFit = false;
+    var b = itemsBounds();
+    if (!b) return setViewRaw(-W / 2, -H / 2, 1);
+    var z = Math.min(1,
+      b.w > 0 ? (W - 2 * FIT_PAD) / b.w : 1,
+      b.h > 0 ? (H - 2 * FIT_PAD) / b.h : 1);
+    z = clamp(z, Z_MIN, Z_MAX);
+    setViewRaw(b.x + b.w / 2 - W / (2 * z), b.y + b.h / 2 - H / (2 * z), z);
+  }
+  function itemsBounds() {
+    if (!items.length) return null;
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    items.forEach(function (it) {
+      var b = cachedBounds(it), m = it.t === "shot" ? 0 : STROKE / 2;
+      x0 = Math.min(x0, b.x - m); y0 = Math.min(y0, b.y - m);
+      x1 = Math.max(x1, b.x + b.w + m); y1 = Math.max(y1, b.y + b.h + m);
+    });
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
   // ---------- Bounds & hit testing ----------
+  var bounds = new WeakMap(); // item -> bounds (items are immutable once committed)
+  function cachedBounds(it) {
+    var b = bounds.get(it);
+    if (!b) { b = boundsOf(it); bounds.set(it, b); }
+    return b;
+  }
   function textWidth(s) { ctx.save(); ctx.font = font(); var w = ctx.measureText(s).width; ctx.restore(); return w; }
+  // The item's geometry bounds in canvas units {x, y, w, h} (stroke width not included).
   function boundsOf(m) {
     var xs, ys;
+    if (m.t === "shot") return { x: m.x, y: m.y, w: m.w, h: m.h };
     if (m.t === "pen") { xs = m.pts.map(function (p) { return p[0]; }); ys = m.pts.map(function (p) { return p[1]; }); }
     else if (m.t === "line") { xs = [m.a[0], m.b[0]]; ys = [m.a[1], m.b[1]]; }
     else if (m.t === "arrow") { var h = arrowHead(m); xs = [m.a[0], m.b[0], h[0][0], h[1][0]]; ys = [m.a[1], m.b[1], h[0][1], h[1][1]]; }
@@ -252,12 +500,17 @@
     if (closed) d = Math.min(d, distSeg(p, pts[pts.length - 1], pts[0]));
     return d;
   }
+  function inRect(p, b, r) {
+    return p[0] >= b.x - r && p[0] <= b.x + b.w + r && p[1] >= b.y - r && p[1] <= b.y + b.h + r;
+  }
+  // Does item m pass within r canvas units of point p? Shots and text: inside their box.
   function hits(m, p, r) {
+    if (m.t === "shot" || m.t === "text") return inRect(p, cachedBounds(m), m.t === "shot" ? 0 : r);
+    if (!inRect(p, cachedBounds(m), r + STROKE)) return false;
     if (m.t === "pen") return minDistPath(p, m.pts) <= r;
-    if (m.t === "line" || m.t === "arrow") return distSeg(p, m.a, m.b) <= r;
-    if (m.t === "text") {
-      var b = boundsOf(m);
-      return p[0] >= b.x - r && p[0] <= b.x + b.w + r && p[1] >= b.y - r && p[1] <= b.y + b.h + r;
+    if (m.t === "line" || m.t === "arrow") {
+      if (distSeg(p, m.a, m.b) <= r) return true;
+      return m.t === "arrow" && arrowHead(m).some(function (h) { return distSeg(p, m.b, h) <= r; });
     }
     var n = norm(m), pts;
     if (m.t === "box") pts = [[n.x, n.y], [n.x + n.w, n.y], [n.x + n.w, n.y + n.h], [n.x, n.y + n.h]];
@@ -270,12 +523,20 @@
     }
     return minDistPath(p, pts, true) <= r;
   }
+  // The topmost item under canvas point p ([x, y]), within a few screen px for marks; or null.
+  function hitItem(p, slop) {
+    var r = (slop == null ? 6 : slop) / view.z;
+    for (var i = items.length - 1; i >= 0; i--) if (hits(items[i], p, r)) return items[i];
+    return null;
+  }
 
   // ---------- Pointer input ----------
-  function boardPoint(e) {
+  function screenPoint(e) {
     var r = board.getBoundingClientRect();
-    return [r1((e.clientX - r.left - W / 2) / k), r1((e.clientY - r.top - H / 2) / k)];
+    return [e.clientX - r.left, e.clientY - r.top];
   }
+  function toCanvas(s) { return [r1(s[0] / view.z + view.x), r1(s[1] / view.z + view.y)]; }
+  function canvasPoint(e) { return toCanvas(screenPoint(e)); }
   function shapeFrom(start, p, shift) {
     var w = p[0] - start[0], h = p[1] - start[1];
     if (shift) {
@@ -285,10 +546,22 @@
     return { x: start[0], y: start[1], w: r1(w), h: r1(h) };
   }
   var start = null;
+  var pan = null; // {cx, cy, vx, vy} while Space- or middle-dragging
+  var spaceDown = false;
+  function setPanCursor() {
+    canvas.style.cursor = pan ? "grabbing" : spaceDown ? "grab" : "";
+  }
 
   canvas.addEventListener("pointerdown", function (e) {
+    if (spaceDown || e.button === 1) {
+      e.preventDefault();
+      pan = { cx: e.clientX, cy: e.clientY, vx: view.x, vy: view.y };
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      setPanCursor();
+      return;
+    }
     if (locked || e.button !== 0) return;
-    var p = boardPoint(e);
+    var p = canvasPoint(e);
     if (tool === "text") {
       e.preventDefault();
       if (!textEdit.hidden) { finishText(); return; }
@@ -297,70 +570,113 @@
     }
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     start = p;
-    if (tool === "pen") live = { t: "pen", c: colour, pts: [p] };
-    else if (tool === "line" || tool === "arrow") live = { t: tool, c: colour, a: p, b: p };
-    else if (tool === "box" || tool === "circle") live = Object.assign({ t: tool, c: colour }, shapeFrom(p, p, false));
+    if (tool === "pen") live = { id: newId(), t: "pen", c: colour, pts: [p] };
+    else if (tool === "line" || tool === "arrow") live = { id: newId(), t: tool, c: colour, a: p, b: p };
+    else if (tool === "box" || tool === "circle") live = Object.assign({ id: newId(), t: tool, c: colour }, shapeFrom(p, p, false));
     else if (tool === "eraser") { live = { t: "eraser" }; erased = new Set(); eraseAt(p); }
     refreshUi();
     render();
   });
   canvas.addEventListener("pointermove", function (e) {
+    if (pan) {
+      needFit = false;
+      setViewRaw(pan.vx - (e.clientX - pan.cx) / view.z, pan.vy - (e.clientY - pan.cy) / view.z, view.z);
+      return;
+    }
     if (!live) return;
-    var p = boardPoint(e);
+    var p = canvasPoint(e);
     if (live.t === "pen") {
       var last = live.pts[live.pts.length - 1];
-      if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 2) live.pts.push(p);
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 2 / view.z) live.pts.push(p);
     } else if (live.t === "line" || live.t === "arrow") live.b = p;
     else if (live.t === "box" || live.t === "circle") Object.assign(live, shapeFrom(start, p, e.shiftKey));
     else if (live.t === "eraser") eraseAt(p);
     render();
   });
-  function endStroke() {
+  function endPointer() {
+    if (pan) { pan = null; setPanCursor(); return; }
     if (!live) return;
     var m = live;
     live = null;
     if (m.t === "eraser") {
       var gone = erased;
       erased = null;
-      if (gone.size) commit({ marks: marks.filter(function (_, i) { return !gone.has(i); }), picture: picture });
+      if (gone.size) commitItems(items.filter(function (it) { return !gone.has(it.id); }));
       else render();
       return;
     }
     var keep = true;
-    if (m.t === "line" || m.t === "arrow") keep = Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]) > 3;
-    else if (m.t === "box" || m.t === "circle") keep = Math.abs(m.w) > 3 || Math.abs(m.h) > 3;
-    if (keep) commit({ marks: marks.concat([m]), picture: picture });
+    if (m.t === "line" || m.t === "arrow") keep = Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]) > 3 / view.z;
+    else if (m.t === "box" || m.t === "circle") keep = Math.abs(m.w) > 3 / view.z || Math.abs(m.h) > 3 / view.z;
+    if (keep) commitItems(items.concat([m]));
     else { refreshUi(); render(); }
   }
-  canvas.addEventListener("pointerup", endStroke);
-  canvas.addEventListener("pointercancel", endStroke);
-  canvas.addEventListener("lostpointercapture", endStroke);
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("lostpointercapture", endPointer);
 
-  // The eraser marks things to remove while dragging and fades them; one Undo step on release.
+  // The eraser removes whole marks it touches (never a screenshot); one Undo step on release.
   function eraseAt(p) {
-    for (var i = 0; i < marks.length; i++) if (!erased.has(i) && hits(marks[i], p, 8 / k)) erased.add(i);
+    var r = 8 / view.z;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.t !== "shot" && !erased.has(it.id) && hits(it, p, r)) erased.add(it.id);
+    }
   }
 
+  // Two-finger scroll pans; ⌘ + scroll and pinch (wheel with ctrlKey) zoom around the pointer.
+  board.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    var unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? H || 800 : 1;
+    var dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (e.ctrlKey || e.metaKey) {
+      var s = screenPoint(e);
+      zoomAt(view.z * Math.exp(-clamp(dy, -30, 30) * 0.01), s[0], s[1]);
+    } else {
+      panBy(dx, dy);
+    }
+  }, { passive: false });
+  // WebKit (the app's web view) reports trackpad pinch as gesture events, not ctrl+wheel.
+  var gesture = null;
+  board.addEventListener("gesturestart", function (e) {
+    e.preventDefault();
+    gesture = { z: view.z };
+  });
+  board.addEventListener("gesturechange", function (e) {
+    e.preventDefault();
+    if (!gesture || !num(e.scale)) return;
+    var s = num(e.clientX) ? screenPoint(e) : [W / 2, H / 2];
+    zoomAt(gesture.z * e.scale, s[0], s[1]);
+  });
+  board.addEventListener("gestureend", function (e) { e.preventDefault(); gesture = null; });
+
   // ---------- Text ----------
-  var textAt = null;
+  var textAt = null; // canvas point (left, middle of the line)
   function openText(p) {
     textAt = p;
     textEdit.value = "";
     textEdit.hidden = false;
     textEdit.style.color = css[colour];
-    textEdit.style.left = p[0] * k + W / 2 + "px";
-    textEdit.style.top = (p[1] - TEXT_LINE / 2) * k + H / 2 + "px";
-    sizeText();
+    placeText();
     textEdit.focus();
   }
-  function sizeText() { textEdit.style.width = Math.max(24, textWidth(textEdit.value || "") * k + 12) + "px"; }
+  function placeText() {
+    if (!textAt || textEdit.hidden) return;
+    var z = view.z;
+    textEdit.style.left = (textAt[0] - view.x) * z + "px";
+    textEdit.style.top = (textAt[1] - TEXT_LINE / 2 - view.y) * z + "px";
+    textEdit.style.fontSize = TEXT_SIZE * z + "px";
+    textEdit.style.lineHeight = textEdit.style.height = TEXT_LINE * z + "px";
+    sizeText();
+  }
+  function sizeText() { textEdit.style.width = Math.max(24, textWidth(textEdit.value || "") * view.z + 12) + "px"; }
   function finishText() {
     if (textEdit.hidden) return;
     var s = textEdit.value.replace(/\s+$/, "");
     var at = textAt;
     textEdit.hidden = true;
     textAt = null;
-    if (s && at) commit({ marks: marks.concat([{ t: "text", c: colour, x: at[0], y: r1(at[1] - TEXT_LINE / 2), s: s }]), picture: picture });
+    if (s && at) commitItems(items.concat([{ id: newId(), t: "text", c: colour, x: at[0], y: r1(at[1] - TEXT_LINE / 2), s: s }]));
   }
   function cancelText() { textEdit.hidden = true; textAt = null; }
   textEdit.addEventListener("input", sizeText);
@@ -370,15 +686,7 @@
   });
   textEdit.addEventListener("blur", finishText);
 
-  // ---------- Pictures ----------
-  function loadImage(src) {
-    return new Promise(function (resolve, reject) {
-      var img = new Image();
-      img.onload = function () { resolve(img); };
-      img.onerror = function () { reject(new Error("That picture couldn't be read")); };
-      img.src = src;
-    });
-  }
+  // ---------- Screenshots ----------
   function readFile(file) {
     return new Promise(function (resolve, reject) {
       var fr = new FileReader();
@@ -387,76 +695,101 @@
       fr.readAsDataURL(file);
     });
   }
-  // Big pastes are scaled down on load so the board stays fast (long side ≤ 2400px).
+  function isImage(f) { return f && /^image\/(png|jpeg)$/.test(f.type); }
+  // Adds a new screenshot every time: centred in the view, about 60% of the
+  // view's height (narrower if it's wide, never above its natural size), moved
+  // over while it would sit exactly on another one. The original stays in `shots`.
+  // Resolves to the new item's id, or null.
   function addPicture(file) {
-    if (locked || !file || !/^image\/(png|jpeg)$/.test(file.type)) return Promise.resolve();
-    return readFile(file).then(loadImage).then(function (img) {
-      var nw = img.naturalWidth, nh = img.naturalHeight;
-      var src = img.src;
-      var k = Math.min(1, MAX_SIDE / Math.max(nw, nh));
-      if (k < 1) {
-        var c = document.createElement("canvas");
-        c.width = Math.round(nw * k); c.height = Math.round(nh * k);
-        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-        src = file.type === "image/jpeg" ? c.toDataURL("image/jpeg", 0.9) : c.toDataURL("image/png");
-        nw = c.width; nh = c.height;
+    if (locked || !isImage(file)) return Promise.resolve(null);
+    return readFile(file).then(function (src) {
+      if (typeof src !== "string" || !SRC_RE.test(src)) throw new Error("That picture couldn't be read");
+      return new Promise(function (resolve, reject) {
+        var id = newId();
+        var entry = loadShot(id, src, function (img) { resolve({ id: id, img: img }); },
+          function () { reject(new Error("That picture couldn't be read")); });
+        if (ready(entry)) resolve({ id: id, img: entry.img });
+      });
+    }).then(function (r) {
+      if (locked) return null;
+      var nw = r.img.naturalWidth, nh = r.img.naturalHeight;
+      var vw = (W || 800) / view.z, vh = (H || 600) / view.z;
+      var h = Math.min(vh * 0.6, nh, (vw * 0.8 * nh) / nw);
+      var w = (h * nw) / nh;
+      var x = r1(view.x + vw / 2 - w / 2), y = r1(view.y + vh / 2 - h / 2);
+      var taken = items.filter(function (it) { return it.t === "shot"; });
+      for (var n = 0; n < 500 && taken.some(function (s) { return Math.abs(s.x - x) < 0.5 && Math.abs(s.y - y) < 0.5; }); n++) {
+        x = r1(x + NUDGE); y = r1(y + NUDGE);
       }
-      // Centred and scaled to fit inside the board with a margin.
-      var fit = Math.min(1, (W / k - 64) / nw, (H / k - 64) / nh);
-      var w = r1(nw * fit), h = r1(nh * fit);
-      if (src === img.src) images.set(src, img); else imageFor(src);
-      commit({ marks: marks, picture: { src: src, x: r1(-w / 2), y: r1(-h / 2), w: w, h: h } });
-    }).catch(function (e) { setStatus(e.message || String(e)); });
+      commitItems(items.concat([{ id: r.id, t: "shot", x: x, y: y, w: r1(w), h: r1(h), nw: nw, nh: nh }]));
+      return r.id;
+    }).catch(function (e) { setStatus(e.message || String(e)); return null; });
   }
-  function imageFrom(list) {
+  // Several files land one after another, so each is nudged off the last.
+  function addPictures(files) {
+    return files.reduce(function (p, f) { return p.then(function () { return addPicture(f); }); }, Promise.resolve(null));
+  }
+  function imagesFrom(list) {
+    var out = [];
     for (var i = 0; list && i < list.length; i++) {
       var f = list[i].getAsFile ? (list[i].kind === "file" ? list[i].getAsFile() : null) : list[i];
-      if (f && /^image\/(png|jpeg)$/.test(f.type)) return f;
+      if (isImage(f)) out.push(f);
     }
-    return null;
+    return out;
   }
   document.addEventListener("paste", function (e) {
-    var f = imageFrom(e.clipboardData && e.clipboardData.items);
-    if (!f) return;
+    var fs = imagesFrom(e.clipboardData && e.clipboardData.items);
+    if (!fs.length) return;
     e.preventDefault();
-    addPicture(f);
+    addPictures(fs);
   });
   board.addEventListener("dragover", function (e) { e.preventDefault(); if (!locked) board.classList.add("drop"); });
   board.addEventListener("dragleave", function () { board.classList.remove("drop"); });
   board.addEventListener("drop", function (e) {
     e.preventDefault();
     board.classList.remove("drop");
-    addPicture(imageFrom(e.dataTransfer && e.dataTransfer.files));
+    addPictures(imagesFrom(e.dataTransfer && e.dataTransfer.files));
   });
   fileInput.addEventListener("change", function () {
-    addPicture(fileInput.files && fileInput.files[0]);
+    addPictures(imagesFrom(fileInput.files));
     fileInput.value = "";
   });
+  // A screenshot's image supplied later (e.g. from storage). Resolves true once
+  // drawn; a src that won't load drops that screenshot and resolves false.
+  function setShot(id, src) {
+    if (typeof id !== "string" || typeof src !== "string" || !SRC_RE.test(src)) return Promise.resolve(false);
+    return new Promise(function (resolve) {
+      var entry = loadShot(id, src, function () { resolve(true); }, function () { resolve(false); });
+      if (ready(entry)) { render(); resolve(true); }
+    });
+  }
+  function getShot(id) {
+    var e = shots.get(id);
+    return e ? e.src : null;
+  }
 
   // ---------- Export ----------
-  // One PNG cropped to what's drawn plus 24px, on the board colour, ≤ 2400px
-  // long side; JPEG 0.85 if the PNG is over 5 MB. Resolves to {name, data}
-  // (base64, no prefix), or null when the board is empty. Waits for the picture to load.
+  // One PNG of every item, cropped to their bounds plus 24px, on the board
+  // colour, ≤ 2400px long side; JPEG 0.85 if the PNG is over 5 MB. Resolves to
+  // {name, data} (base64, no prefix), or null when empty. Waits for screenshots to load.
   function exportImage() {
     if (isEmpty()) return Promise.resolve(null);
-    var img = picture && imageFor(picture.src);
-    var ready = img && !(img.complete && img.naturalWidth) ? img.decode() : Promise.resolve();
-    return ready.then(drawExport);
+    var waits = items.filter(function (it) { return it.t === "shot"; }).map(function (it) {
+      var e = shots.get(it.id);
+      return e && !ready(e) ? e.img.decode().catch(function () {}) : null;
+    });
+    return Promise.all(waits).then(drawExport);
   }
   function drawExport() {
     readCss();
-    var bs = marks.map(boundsOf);
-    if (picture) bs.push(picture);
-    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    bs.forEach(function (b) {
-      x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y);
-      x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
-    });
-    var half = STROKE / 2;
-    x0 -= PAD + half; y0 -= PAD + half; x1 += PAD + half; y1 += PAD + half;
-    var w = x1 - x0, h = y1 - y0;
+    var b = itemsBounds();
+    var x0 = b.x - PAD, y0 = b.y - PAD;
+    var w = b.w + 2 * PAD, h = b.h + 2 * PAD;
     var detail = 2;
-    if (picture) { var img = imageFor(picture.src); if (img.naturalWidth) detail = Math.max(detail, img.naturalWidth / picture.w); }
+    items.forEach(function (it) {
+      var e = it.t === "shot" && shots.get(it.id);
+      if (ready(e)) detail = Math.max(detail, e.img.naturalWidth / it.w);
+    });
     var s = Math.min(detail, MAX_SIDE / Math.max(w, h));
     var c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(w * s));
@@ -465,9 +798,10 @@
     cx.fillStyle = css.board;
     cx.fillRect(0, 0, c.width, c.height);
     cx.setTransform(s, 0, 0, s, -x0 * s, -y0 * s);
-    var saved = live; live = null;
-    paint(cx);
-    live = saved;
+    var saved = live, savedErased = erased;
+    live = null; erased = null;
+    paint(cx, { rect: null, px: s, glow: 2 * s, full: true });
+    live = saved; erased = savedErased;
     var data = c.toDataURL("image/png").split(",")[1];
     if (data.length * 0.75 > MAX_PNG) return { name: "sketch.jpg", data: c.toDataURL("image/jpeg", 0.85).split(",")[1] };
     return { name: "sketch.png", data: data };
@@ -485,10 +819,17 @@
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
   }
+  // The 0.2 page still has a "white" swatch: it means green now.
+  function swatchColour(b) {
+    var c = b.getAttribute("data-colour");
+    return c === "white" ? "green" : c;
+  }
   function setColour(c) {
+    if (c === "white") c = "green";
+    if (COLOURS.indexOf(c) < 0) return;
     colour = c;
     document.querySelectorAll("[data-colour]").forEach(function (b) {
-      var on = b.getAttribute("data-colour") === c;
+      var on = swatchColour(b) === c;
       b.classList.toggle("on", on);
       b.setAttribute("aria-checked", on ? "true" : "false");
       b.setAttribute("role", "radio");
@@ -503,11 +844,18 @@
     document.querySelectorAll("[data-tool], [data-colour], [data-act=picture]").forEach(function (b) { if (b !== board) b.disabled = locked; });
     sendBtn.disabled = locked || blocked || isEmpty();
     board.classList.toggle("locked", locked);
+    refreshZoomUi();
+  }
+  // Zoom buttons, when the page has them: data-act="zoom-in" | "zoom-out" | "fit", and [data-zoom] shows the level.
+  function refreshZoomUi() {
+    document.querySelectorAll('[data-act="zoom-in"]').forEach(function (b) { b.disabled = !canZoomIn(); });
+    document.querySelectorAll('[data-act="zoom-out"]').forEach(function (b) { b.disabled = !canZoomOut(); });
+    document.querySelectorAll("[data-zoom]").forEach(function (el) { el.textContent = Math.round(view.z * 100) + "%"; });
   }
   function setStatus(text) { statusEl.textContent = text || ""; }
   function setLocked(v) {
     locked = !!v;
-    if (locked) { cancelText(); live = null; }
+    if (locked) { cancelText(); live = null; erased = null; }
     note.readOnly = locked;
     refreshUi();
     render();
@@ -516,12 +864,16 @@
   document.addEventListener("click", function (e) {
     var b = e.target.closest("button");
     if (!b || b.disabled) return;
+    var act = b.getAttribute("data-act");
     if (b.hasAttribute("data-tool") && b !== board) setTool(b.getAttribute("data-tool"));
-    else if (b.hasAttribute("data-colour")) setColour(b.getAttribute("data-colour"));
-    else if (b.getAttribute("data-act") === "undo") undo();
-    else if (b.getAttribute("data-act") === "redo") redo();
-    else if (b.getAttribute("data-act") === "clear") clearAll();
-    else if (b.getAttribute("data-act") === "picture") fileInput.click();
+    else if (b.hasAttribute("data-colour")) setColour(swatchColour(b));
+    else if (act === "undo") undo();
+    else if (act === "redo") redo();
+    else if (act === "clear") clearAll();
+    else if (act === "picture") fileInput.click();
+    else if (act === "zoom-in") zoomIn();
+    else if (act === "zoom-out") zoomOut();
+    else if (act === "fit") fit();
   });
   sendBtn.addEventListener("click", function () {
     if (sendBtn.disabled) return;
@@ -530,23 +882,46 @@
   });
   note.addEventListener("input", function () {
     if (blocked) { blocked = false; refreshUi(); }
-    for (var i = 0; i < listeners.length; i++) try { listeners[i](getState()); } catch (e) { console.error(e); }
+    emitChange();
   });
 
-  // ⌘Z / ⇧⌘Z inside the screen; the note and the text box keep their own undo.
-  window.addEventListener("keydown", function (e) {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.code !== "KeyZ") return;
+  function typing() {
     var a = document.activeElement;
-    if (a === note || a === textEdit) return;
-    e.preventDefault();
-    if (e.shiftKey) redo(); else undo();
+    return a === note || a === textEdit || (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable));
+  }
+  // A button reached with the keyboard keeps Space for itself.
+  function keyboardButton() {
+    var a = document.activeElement;
+    try { return !!a && a.tagName === "BUTTON" && a.matches(":focus-visible"); } catch (_) { return false; }
+  }
+  window.addEventListener("keydown", function (e) {
+    var mod = e.metaKey || e.ctrlKey;
+    // ⌘+ / ⌘− zoom in steps around the middle of the view.
+    if (mod && !e.altKey && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomIn(); return; }
+    if (mod && !e.altKey && (e.key === "-" || e.key === "_")) { e.preventDefault(); zoomOut(); return; }
+    // ⌘Z / ⇧⌘Z inside the screen; the note and the text box keep their own undo.
+    if (mod && !e.altKey && e.code === "KeyZ") {
+      if (typing()) return;
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+      return;
+    }
+    // Space held: drag pans.
+    if (e.code === "Space" && !mod && !typing() && !keyboardButton()) {
+      e.preventDefault();
+      if (!spaceDown) { spaceDown = true; setPanCursor(); }
+    }
   });
+  window.addEventListener("keyup", function (e) {
+    if (e.code === "Space" && spaceDown) { spaceDown = false; setPanCursor(); }
+  });
+  window.addEventListener("blur", function () { spaceDown = false; setPanCursor(); });
 
   // Theme or Appearance changes from araniko.js: re-read the colours and redraw.
   new MutationObserver(function () { readCss(); setColour(colour); render(); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
   new ResizeObserver(resize).observe(board);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(render);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { bounds = new WeakMap(); render(); });
 
   // ---------- Layout from the context ----------
   var context = null;
@@ -574,7 +949,8 @@
   function boot() {
     readCss();
     setTool("pen");
-    setColour("white");
+    setColour("green");
+    paintDots();
     refreshUi();
     if (window.araniko && typeof window.araniko.context === "function") {
       applyContext({ place: "sidebar-page" });
@@ -586,15 +962,38 @@
     }
   }
 
+  function subscribe(list, fn) {
+    list.push(fn);
+    return function () { var i = list.indexOf(fn); if (i >= 0) list.splice(i, 1); };
+  }
   var api = {
+    // Model
     getState: getState,
     setState: setState,
-    onChange: function (fn) {
-      listeners.push(fn);
-      return function () { listeners = listeners.filter(function (f) { return f !== fn; }); };
-    },
-    exportImage: exportImage,
+    getShot: getShot,
+    setShot: setShot,
+    onChange: function (fn) { return subscribe(listeners, fn); },
     isEmpty: isEmpty,
+    undo: undo,
+    redo: redo,
+    clear: clearAll,
+    addPicture: addPicture,
+    exportImage: exportImage,
+    // Hooks for the select tool
+    hitItem: function (p, slop) { var it = hitItem(p, slop); return it ? JSON.parse(JSON.stringify(it)) : null; },
+    boundsOf: boundsOf,
+    // View
+    getView: getView,
+    setView: setView,
+    onView: function (fn) { return subscribe(viewListeners, fn); },
+    zoomIn: zoomIn,
+    zoomOut: zoomOut,
+    canZoomIn: canZoomIn,
+    canZoomOut: canZoomOut,
+    fit: fit,
+    zoomLevel: function () { return view.z; },
+    viewScale: function () { return view.z; },
+    // Note, status, lock and labels
     getNote: function () { return note.value; },
     setNote: function (v) { note.value = v || ""; },
     setStatus: setStatus,
@@ -602,15 +1001,10 @@
     setSendLabel: function (t) { sendBtn.querySelector(".send-label").textContent = t; sendBtn.title = t; },
     // Back to "Send to <project>".
     setIdleLabel: setIdleLabel,
-    // Send stays off until the board or the note changes.
+    // Send stays off until the canvas or the note changes.
     blockSend: function () { blocked = true; refreshUi(); },
-    // Clears the board, the note and the history (New sketch).
-    reset: function () { note.value = ""; setState({ v: 1, marks: [], picture: null }); },
-    viewScale: function () { return k; },
-    undo: undo,
-    redo: redo,
-    clear: clearAll,
-    addPicture: addPicture,
+    // Clears the canvas, the note, the view and the history (New sketch).
+    reset: function () { note.value = ""; setState({ v: 2, items: [] }); },
     context: function () { return context; },
     setContext: applyContext,
     onSend: null,
