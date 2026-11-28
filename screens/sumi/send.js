@@ -59,6 +59,8 @@
   // Picture 1 is the whole canvas (S.exportImage). Then up to 3 screenshots at full size: the
   // ones with the most marks over them, then the newest. They're attached in canvas order and
   // numbered as on the canvas (1 = first added), so the text and the pictures line up.
+  // With a selection ("Send selection"), only the selected items go: picture 1 is cropped to
+  // them and the screenshots are picked from the selected ones, still numbered as on the canvas.
   var FULL_SHOTS = 3; // the app takes 4 pictures at most
   var PICTURE_MAX = 5 * 1024 * 1024; // decoded bytes per picture (the app's limit)
   var IMAGE_URL = /^data:image\/(png|jpeg);base64,/i;
@@ -66,10 +68,13 @@
   function meets(a, b) {
     return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
   }
-  function pickShots(items) {
-    var shots = [], marks = [];
+  // `only` (a Set of ids, optional): use just those items; numbers stay the whole canvas's.
+  function pickShots(items, only) {
+    var shots = [], marks = [], n = 0;
     items.forEach(function (it, i) {
-      if (it.t === "shot") shots.push({ id: it.id, i: i, n: shots.length + 1, rect: { x: it.x, y: it.y, w: it.w, h: it.h } });
+      if (it.t === "shot") n++;
+      if (only && !only.has(it.id)) return;
+      if (it.t === "shot") shots.push({ id: it.id, i: i, n: n, rect: { x: it.x, y: it.y, w: it.w, h: it.h } });
       else marks.push(S.boundsOf(it));
     });
     shots.forEach(function (sh) {
@@ -145,10 +150,15 @@
     if (ns.length < 2) return String(ns[0]);
     return ns.slice(0, -1).join(", ") + " and " + ns[ns.length - 1];
   }
-  function sketchLine(count, ns) {
-    var t = "The sketch is attached as a picture (the whole canvas).";
+  // `part`: a selected part was sent, not the whole canvas; `all` = its screenshots' numbers.
+  function sketchLine(count, ns, part, all) {
+    var t = part
+      ? "A selected part of the sketch is attached as a picture (not the whole canvas)."
+      : "The sketch is attached as a picture (the whole canvas).";
     if (count) {
-      t += " It has " + count + (count === 1 ? " screenshot" : " screenshots");
+      t += part
+        ? " It has " + (count === 1 ? "screenshot " : "screenshots ") + listOf(all)
+        : " It has " + count + (count === 1 ? " screenshot" : " screenshots");
       if (!ns.length) t += ".";
       else {
         var which = ns.length === count
@@ -172,11 +182,14 @@
     S.setLocked(true);
     S.setSendLabel("Sending…");
     var text = (o.note || "").trim();
-    var pick = pickShots(S.getState().items);
-    Promise.all([S.exportImage(), fullShots(pick.ranked)]).then(function (r) {
+    var ids = typeof S.selectedIds === "function" ? S.selectedIds() : [];
+    var part = ids.length > 0;
+    var pick = pickShots(S.getState().items, part ? new Set(ids) : null);
+    Promise.all([S.exportImage(part ? ids : undefined), fullShots(pick.ranked)]).then(function (r) {
       var pic = r[0], shots = r[1];
       if (!pic) throw new Error("Draw something first.");
-      var line = sketchLine(pick.count, shots.map(function (s) { return s.n; }));
+      var all = pick.ranked.map(function (s) { return s.n; }).sort(function (a, b) { return a - b; });
+      var line = sketchLine(pick.count, shots.map(function (s) { return s.n; }), part, all);
       return A.sendBrief({
         title: titleFrom(text),
         brief: text ? text + "\n\n" + line : line,

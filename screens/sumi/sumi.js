@@ -368,6 +368,7 @@
     for (var i = 0; i < list.length; i++) {
       var it = list[i];
       if (erased && erased.has(it.id)) continue; // already gone from view while erasing
+      if (o.only && !o.only.has(it.id)) continue; // export of a selected part
       if (o.rect) {
         var b = cachedBounds(it);
         if (!overlaps(o.rect, { x: b.x - slack, y: b.y - slack, w: b.w + 2 * slack, h: b.h + 2 * slack })) continue;
@@ -482,10 +483,12 @@
     z = clamp(z, Z_MIN, Z_MAX);
     setViewRaw(b.x + b.w / 2 - W / (2 * z), b.y + b.h / 2 - H / (2 * z), z);
   }
-  function itemsBounds() {
-    if (!items.length) return null;
+  // Bounds of every item, or only of the ids in `only` (a Set) when given; null when none.
+  function itemsBounds(only) {
+    var list = only ? items.filter(function (it) { return only.has(it.id); }) : items;
+    if (!list.length) return null;
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    items.forEach(function (it) {
+    list.forEach(function (it) {
       var b = cachedBounds(it), m = it.t === "shot" ? 0 : STROKE / 2;
       x0 = Math.min(x0, b.x - m); y0 = Math.min(y0, b.y - m);
       x1 = Math.max(x1, b.x + b.w + m); y1 = Math.max(y1, b.y + b.h + m);
@@ -672,6 +675,7 @@
   }
   function emitSelect() {
     var ids = selectedIds();
+    if (!locked) setIdleLabel(); // "Send selection" while anything is selected
     for (var i = 0; i < selListeners.length; i++) {
       try { selListeners[i](ids.slice()); } catch (e) { console.error(e); }
     }
@@ -1075,21 +1079,26 @@
   // One PNG of every item, cropped to their bounds plus 24px, on the board
   // colour, ≤ 2400px long side; JPEG 0.85 if the PNG is over 5 MB. Resolves to
   // {name, data} (base64, no prefix), or null when empty. Waits for screenshots to load.
-  function exportImage() {
+  // With `ids` (an array), only those items: cropped to their bounds.
+  function exportImage(ids) {
     if (isEmpty()) return Promise.resolve(null);
-    var waits = items.filter(function (it) { return it.t === "shot"; }).map(function (it) {
+    var only = Array.isArray(ids) && ids.length ? new Set(ids) : null;
+    var list = only ? items.filter(function (it) { return only.has(it.id); }) : items;
+    if (!list.length) return Promise.resolve(null);
+    var waits = list.filter(function (it) { return it.t === "shot"; }).map(function (it) {
       var e = shots.get(it.id);
       return e && !ready(e) ? e.img.decode().catch(function () {}) : null;
     });
-    return Promise.all(waits).then(drawExport);
+    return Promise.all(waits).then(function () { return drawExport(only); });
   }
-  function drawExport() {
+  function drawExport(only) {
     readCss();
-    var b = itemsBounds();
+    var b = itemsBounds(only);
     var x0 = b.x - PAD, y0 = b.y - PAD;
     var w = b.w + 2 * PAD, h = b.h + 2 * PAD;
     var detail = 2;
     items.forEach(function (it) {
+      if (only && !only.has(it.id)) return;
       var e = it.t === "shot" && shots.get(it.id);
       if (ready(e)) detail = Math.max(detail, e.img.naturalWidth / it.w);
     });
@@ -1103,7 +1112,7 @@
     cx.setTransform(s, 0, 0, s, -x0 * s, -y0 * s);
     var saved = live, savedErased = erased;
     live = null; erased = null;
-    paint(cx, { rect: null, px: s, glow: 2 * s, full: true });
+    paint(cx, { rect: null, px: s, glow: 2 * s, full: true, only: only });
     live = saved; erased = savedErased;
     var data = c.toDataURL("image/png").split(",")[1];
     if (data.length * 0.75 > MAX_PNG) return { name: "sketch.jpg", data: c.toDataURL("image/jpeg", 0.85).split(",")[1] };
@@ -1257,7 +1266,9 @@
     resize();
   }
   // The send button names the project once there is one; "Send to Nayo" only before the context arrives.
+  // While anything is selected it reads "Send selection" (only the selected items go).
   function idleLabel() {
+    if (selected.size) return "Send selection";
     var name = context && context.project && context.project.name;
     return name ? "Send to " + name : "Send to Nayo";
   }
@@ -1308,6 +1319,7 @@
       setSelection((Array.isArray(ids) ? ids : []).filter(function (id) { return have.has(id); }));
     },
     selection: selectedIds,
+    selectedIds: selectedIds,
     onSelect: function (fn) { return subscribe(selListeners, fn); },
     // View
     getView: getView,
