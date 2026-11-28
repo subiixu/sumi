@@ -2,12 +2,12 @@ name: sumi
 title: Sumi
 summary: Sketch ideas, annotate screenshots, and send them straight to Nayo.
 author: Araniko team
-version: 0.3.0
+version: 0.3.1
 icon: PaintBoardIcon
 logo: logo.png
 category: feedback-testing
 needs:
-  araniko: ">=2.16.0"
+  araniko: ">=2.20.0"
 screens:
   - id: page
     place: sidebar-page

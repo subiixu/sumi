@@ -22,7 +22,7 @@
   var NUDGE = 24; // canvas units a new screenshot moves while it would sit on another
   var DOT = 20; // dot grid spacing in canvas units
   var ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-  var SRC_RE = /^data:image\/(png|jpeg);base64,/;
+  var SRC_RE = /^data:image\/(png|jpeg|gif|webp);base64,/;
 
   var $ = function (s) { return document.querySelector(s); };
   var body = document.body;
@@ -950,12 +950,13 @@
       fr.readAsDataURL(file);
     });
   }
-  function isImage(f) { return f && /^image\/(png|jpeg)$/.test(f.type); }
+  function isImage(f) { return f && /^image\/(png|jpeg|gif|webp)$/.test(f.type); }
   // Adds a new screenshot every time: centred in the view, about 60% of the
   // view's height (narrower if it's wide, never above its natural size), moved
   // over while it would sit exactly on another one. The original stays in `shots`.
-  // Resolves to the new item's id, or null.
-  function addPicture(file) {
+  // `at` (optional, canvas units) places it instead: {cx, cy} centres it there,
+  // {x, y} puts its top-left corner there. Resolves to the new item's id, or null.
+  function addPicture(file, at) {
     if (locked || !isImage(file)) return Promise.resolve(null);
     return readFile(file).then(function (src) {
       if (typeof src !== "string" || !SRC_RE.test(src)) throw new Error("That picture couldn't be read");
@@ -972,6 +973,8 @@
       var h = Math.min(vh * 0.6, nh, (vw * 0.8 * nh) / nw);
       var w = (h * nw) / nh;
       var x = r1(view.x + vw / 2 - w / 2), y = r1(view.y + vh / 2 - h / 2);
+      if (at && num(at.cx) && num(at.cy)) { x = r1(at.cx - w / 2); y = r1(at.cy - h / 2); }
+      else if (at && num(at.x) && num(at.y)) { x = r1(at.x); y = r1(at.y); }
       var taken = items.filter(function (it) { return it.t === "shot"; });
       for (var n = 0; n < 500 && taken.some(function (s) { return Math.abs(s.x - x) < 0.5 && Math.abs(s.y - y) < 0.5; }); n++) {
         x = r1(x + NUDGE); y = r1(y + NUDGE);
@@ -981,8 +984,21 @@
     }).catch(function (e) { setStatus(e.message || String(e)); return null; });
   }
   // Several files land one after another, so each is nudged off the last.
-  function addPictures(files) {
-    return files.reduce(function (p, f) { return p.then(function () { return addPicture(f); }); }, Promise.resolve(null));
+  // With `at` ({cx, cy} in canvas units) the first is centred there and the
+  // rest start on its corner, so they're nudged off it.
+  function addPictures(files, at) {
+    var place = at || null;
+    return files.reduce(function (p, f) {
+      return p.then(function () {
+        return addPicture(f, place).then(function (id) {
+          if (at && id) {
+            var it = items.filter(function (x) { return x.id === id; })[0];
+            if (it) place = { x: it.x, y: it.y };
+          }
+          return id;
+        });
+      });
+    }, Promise.resolve(null));
   }
   function imagesFrom(list) {
     var out = [];
@@ -1005,6 +1021,38 @@
     board.classList.remove("drop");
     addPictures(imagesFrom(e.dataTransfer && e.dataTransfer.files));
   });
+  // In Araniko the webview swallows HTML5 file drops, so the app hands them
+  // over as `drag` / `drop` events instead (x, y in this screen's CSS pixels).
+  function fileFromBase64(f) {
+    try {
+      var bin = atob(f.data), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new File([bytes], String(f.name || "picture"), { type: f.type });
+    } catch (e) { return null; }
+  }
+  if (window.araniko && typeof window.araniko.on === "function") {
+    window.araniko.on("drag", function (d) { board.classList.toggle("drop", !!(d && d.over) && !locked); });
+    window.araniko.on("drop", function (d) {
+      board.classList.remove("drop");
+      if (!d) return;
+      var files = [];
+      (Array.isArray(d.files) ? d.files : []).forEach(function (f) {
+        if (!f || typeof f.data !== "string" || !/^image\/(png|jpeg|gif|webp)$/.test(f.type)) return;
+        var file = fileFromBase64(f);
+        if (file) files.push(file);
+      });
+      var skipped = num(d.skipped) && d.skipped > 0 ? Math.round(d.skipped) : 0;
+      if (skipped) {
+        setStatus(skipped === 1
+          ? "1 file wasn't added: Sumi takes PNG, JPEG, GIF or WebP up to 20 MB"
+          : skipped + " files weren't added: Sumi takes PNG, JPEG, GIF or WebP up to 20 MB");
+      }
+      if (!files.length || locked) return;
+      var at = null;
+      if (num(d.x) && num(d.y)) { var c = toCanvas([d.x, d.y]); at = { cx: c[0], cy: c[1] }; }
+      addPictures(files, at);
+    });
+  }
   fileInput.addEventListener("change", function () {
     addPictures(imagesFrom(fileInput.files));
     fileInput.value = "";
