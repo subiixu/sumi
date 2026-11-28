@@ -1152,6 +1152,11 @@
     document.querySelectorAll('[data-act="clear"]').forEach(function (b) { b.disabled = locked || isEmpty(); });
     document.querySelectorAll("[data-tool], [data-colour], [data-act=picture]").forEach(function (b) { if (b !== board) b.disabled = locked; });
     sendBtn.disabled = locked || blocked || isEmpty();
+    var pb = document.getElementById("pickBtn");
+    if (pb) {
+      pb.disabled = locked;
+      if (locked && pb.getAttribute("aria-expanded") === "true") { $("#pickMenu").hidden = true; pb.setAttribute("aria-expanded", "false"); }
+    }
     board.classList.toggle("locked", locked);
     refreshZoomUi();
   }
@@ -1262,16 +1267,148 @@
     note.placeholder = "What should Nayo do?";
     var name = context.project && context.project.name;
     $("#for").textContent = name ? "for " + name : "";
+    // The project changed in place (send.js): ask for the list again so the picker names the new one.
+    var id = context.project && context.project.id;
+    if (projects && id && id !== projects.current) loadProjects();
+    renderPicker();
     if (!locked) setIdleLabel(); // not while "Sending…" shows
     resize();
   }
   // The send button names the project once there is one; "Send to Nayo" only before the context arrives.
+  // On the page the picker next to it names the project, so it reads just "Send".
   // While anything is selected it reads "Send selection" (only the selected items go).
   function idleLabel() {
     if (selected.size) return "Send selection";
+    if (pickerShown()) return "Send";
     var name = context && context.project && context.project.name;
     return name ? "Send to " + name : "Send to Nayo";
   }
+
+  // ---------- Project picker (sidebar page only) ----------
+  // plugin.yaml gives the page `picker: screen`: Araniko drops its top-bar Project menu and
+  // Sumi draws it here, left of Send. The side sheet and a plain browser keep "Send to <project>".
+  var pickEl = $("#pick"), pickBtn = $("#pickBtn"), pickLabel = $("#pickLabel"), pickMenu = $("#pickMenu");
+  var projects = null; // {current, projects: [{id, name, nayo}]} once araniko.projects.list() answers
+  function projectsApi() {
+    var P = window.araniko && window.araniko.projects;
+    return P && typeof P.list === "function" && typeof P.pick === "function" ? P : null;
+  }
+  function loadProjects() {
+    var P = projectsApi();
+    if (!P) return;
+    P.list().then(function (r) {
+      if (!r || !Array.isArray(r.projects) || !r.projects.length) return;
+      projects = { current: r.current, projects: r.projects.filter(function (p) { return p && p.id; }) };
+      renderPicker();
+      if (!locked) setIdleLabel();
+    }, function (e) { console.warn("[Sumi] projects not listed:", (e && e.message) || e); });
+  }
+  function pickerShown() { return !!(projects && context && context.place === "sidebar-page"); }
+  function currentName() {
+    var cur = projects && projects.projects.filter(function (p) { return p.id === projects.current; })[0];
+    return (cur && cur.name) || (context && context.project && context.project.name) || "";
+  }
+  function iconSvg(name) {
+    var p = window.SUMI_ICONS && window.SUMI_ICONS[name];
+    return p ? '<svg class="i" viewBox="0 0 24 24" fill="none" aria-hidden="true">' + p + "</svg>" : "";
+  }
+  function renderPicker() {
+    var on = pickerShown();
+    pickEl.hidden = !on;
+    if (!on) { closePicker(false); return; }
+    var name = currentName();
+    pickLabel.textContent = "Project: " + name;
+    pickBtn.title = "Project: " + name;
+  }
+  function menuItems() { return Array.prototype.slice.call(pickMenu.querySelectorAll(".pick-item")); }
+  function buildMenu() {
+    pickMenu.textContent = "";
+    projects.projects.forEach(function (p) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "pick-item";
+      b.setAttribute("role", "menuitemradio");
+      var cur = p.id === projects.current;
+      b.setAttribute("aria-checked", cur ? "true" : "false");
+      b.tabIndex = -1;
+      var check = document.createElement("span");
+      check.className = "pick-check";
+      if (cur) check.innerHTML = iconSvg("tick");
+      var label = document.createElement("span");
+      label.className = "pick-name";
+      label.textContent = p.name || p.id;
+      b.appendChild(check);
+      b.appendChild(label);
+      if (p.nayo) {
+        var d = document.createElement("span");
+        d.className = "pick-detail";
+        d.textContent = "Nayo running";
+        b.appendChild(d);
+      }
+      b.addEventListener("click", function () { pickProject(p.id); });
+      pickMenu.appendChild(b);
+    });
+    var sep = document.createElement("div");
+    sep.className = "pick-sep";
+    sep.setAttribute("role", "separator");
+    pickMenu.appendChild(sep);
+    var m = document.createElement("button");
+    m.type = "button";
+    m.className = "pick-item pick-manage";
+    m.setAttribute("role", "menuitem");
+    m.tabIndex = -1;
+    m.textContent = "Turn Sumi on in more projects…";
+    m.addEventListener("click", manageProjects);
+    pickMenu.appendChild(m);
+  }
+  function pickerOpen() { return !pickMenu.hidden; }
+  function openPicker(focusLast) {
+    if (!pickerShown() || locked || pickerOpen()) return;
+    buildMenu();
+    pickMenu.hidden = false;
+    pickBtn.setAttribute("aria-expanded", "true");
+    var list = menuItems();
+    var cur = pickMenu.querySelector('[aria-checked="true"]');
+    (focusLast ? list[list.length - 1] : cur || list[0]).focus();
+  }
+  function closePicker(refocus) {
+    if (!pickerOpen()) return;
+    pickMenu.hidden = true;
+    pickBtn.setAttribute("aria-expanded", "false");
+    if (refocus) pickBtn.focus();
+  }
+  function pickProject(id) {
+    closePicker(true);
+    if (!projectsApi() || !projects || id === projects.current) return;
+    // Araniko reloads the page on that project; send.js saves this draft on pagehide.
+    window.araniko.projects.pick(id).catch(function (e) { console.warn("[Sumi] project not picked:", (e && e.message) || e); });
+  }
+  function manageProjects() {
+    closePicker(true);
+    var P = window.araniko && window.araniko.projects;
+    if (P && typeof P.manage === "function") {
+      window.araniko.projects.manage().catch(function (e) { console.warn("[Sumi] can't open Plugins:", (e && e.message) || e); });
+    }
+  }
+  pickBtn.addEventListener("click", function () { if (pickerOpen()) closePicker(true); else openPicker(false); });
+  pickBtn.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); openPicker(e.key === "ArrowUp"); }
+  });
+  pickMenu.addEventListener("keydown", function (e) {
+    e.stopPropagation(); // the canvas's own keys (arrows nudge, Escape drops the selection) stay out
+    var list = menuItems();
+    var i = list.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); list[(i + 1) % list.length].focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); list[(i - 1 + list.length) % list.length].focus(); }
+    else if (e.key === "Home") { e.preventDefault(); list[0].focus(); }
+    else if (e.key === "End") { e.preventDefault(); list[list.length - 1].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); closePicker(true); }
+    else if (e.key === "Tab") { closePicker(false); }
+  });
+  document.addEventListener("pointerdown", function (e) {
+    if (pickerOpen() && !pickEl.contains(e.target)) closePicker(false);
+  }, true);
+  window.addEventListener("blur", function () { closePicker(false); });
   function setIdleLabel() {
     var l = sendBtn.querySelector(".send-label");
     l.textContent = idleLabel();
@@ -1285,7 +1422,7 @@
     refreshUi();
     if (window.araniko && typeof window.araniko.context === "function") {
       applyContext({ place: "sidebar-page" });
-      window.araniko.context().then(applyContext, function () {});
+      window.araniko.context().then(function (c) { applyContext(c); loadProjects(); }, function () {});
     } else {
       // Opened in a plain browser: a fake context so it's testable (?layout=sheet for the side sheet).
       var sheet = /[?&]layout=sheet\b/.test(location.search);
@@ -1338,7 +1475,7 @@
     setStatus: setStatus,
     setLocked: setLocked,
     setSendLabel: function (t) { sendBtn.querySelector(".send-label").textContent = t; sendBtn.title = t; },
-    // Back to "Send to <project>".
+    // Back to "Send to <project>" (just "Send" when the picker names the project).
     setIdleLabel: setIdleLabel,
     // Send stays off until the canvas or the note changes.
     blockSend: function () { blocked = true; refreshUi(); },

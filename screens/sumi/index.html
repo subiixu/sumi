@@ -65,6 +65,10 @@
         <span class="status" id="status" role="status"></span>
         <span class="grow"></span>
         <button type="button" class="ghost" id="newSketch" hidden>New sketch</button>
+        <div class="pick" id="pick" hidden>
+          <button type="button" class="ghost pick-btn" id="pickBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="pickMenu"><span class="pick-label" id="pickLabel">Project</span><span class="pick-chev" data-icon="arrowDown01" aria-hidden="true"></span></button>
+          <div class="pick-menu" id="pickMenu" role="menu" aria-label="Projects" hidden></div>
+        </div>
         <button type="button" class="send" id="send" disabled><span data-icon="send" aria-hidden="true"></span><span class="send-label">Send to Nayo</span></button>
       </div>
       <div class="keep" id="keep" hidden></div>
