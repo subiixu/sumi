@@ -2,9 +2,14 @@ name: sumi
 title: Sumi
 summary: Sketch ideas, annotate screenshots, and send them straight to Nayo.
 author: Araniko team
-version: 0.4.0
+version: 0.4.1
 icon: PaintBoardIcon
 logo: logo.png
+screenshots:
+  - file: screenshots/board.png
+    alt: Sumi's board with a sketch of a phone screen, an arrow and a note, ready to send to Nayo
+  - file: screenshots/annotated.png
+    alt: A pasted screenshot of Araniko's Home marked up in Sumi with a red box, an arrow and a label
 category: feedback-testing
 needs:
   araniko: ">=2.22.0"
